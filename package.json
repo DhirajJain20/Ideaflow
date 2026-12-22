@@ -1,0 +1,16 @@
+{
+  "name": "mirro",
+  "private": true,
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "build": "npm run build -w @mirro/shared && npm run build -w @mirro/server -w @mirro/client -w @mirro/worker",
+    "typecheck": "npm run build -w @mirro/shared && npm run typecheck --workspaces --if-present",
+    "clean": "node -e \"const fs=require('fs'); for (const p of ['packages/shared/dist','apps/server/dist','apps/client/dist','apps/worker/dist']) fs.rmSync(p,{recursive:true,force:true});\""
+  },
+  "devDependencies": {
+    "typescript": "^5.7.0"
+  }
+}

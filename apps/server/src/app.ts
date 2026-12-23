@@ -3,6 +3,8 @@ import express, { type NextFunction, type Request, type Response } from "express
 import { ZodError } from "zod";
 import { authRouter } from "./routes/auth.js";
 import { boardsRouter, shareRouter } from "./routes/boards.js";
+import { evalRouter } from "./routes/eval.js";
+import { objectsRouter } from "./routes/objects.js";
 import { workspacesRouter } from "./routes/workspaces.js";
 
 export function createApp() {
@@ -18,7 +20,9 @@ export function createApp() {
   });
 
   app.use("/api/auth", authRouter);
+  app.use("/api/eval", evalRouter);
   app.use("/api/workspaces", workspacesRouter);
+  app.use("/api/boards", objectsRouter);
   app.use("/api/boards", boardsRouter);
   app.use("/api/share", shareRouter);
 

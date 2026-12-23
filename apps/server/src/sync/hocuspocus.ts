@@ -41,6 +41,42 @@ const EMPTY_UPDATE_BYTES = 2;
  */
 const persistedDocs = new Map<string, PersistedDocState>();
 const persistChains = new Map<string, Promise<void>>();
+const unloadWaiters = new Map<string, Set<() => void>>();
+
+function notifyUnloadWaiters(documentName: string): void {
+  const waiters = unloadWaiters.get(documentName);
+  if (!waiters) return;
+  unloadWaiters.delete(documentName);
+  for (const resolve of waiters) {
+    resolve();
+  }
+}
+
+function waitForUnloadOrActive(
+  documentName: string,
+  instance: Hocuspocus
+): Promise<void> {
+  const doc = instance.documents.get(documentName);
+  if (!doc || doc.isDestroyed || doc.getConnectionsCount() > 0) {
+    return Promise.resolve();
+  }
+
+  return new Promise<void>((resolve) => {
+    let waiters = unloadWaiters.get(documentName);
+    if (!waiters) {
+      waiters = new Set();
+      unloadWaiters.set(documentName, waiters);
+    }
+    const done = () => {
+      clearTimeout(timer);
+      waiters?.delete(done);
+      resolve();
+    };
+    const timer = setTimeout(done, 2000);
+    timer.unref();
+    waiters.add(done);
+  });
+}
 
 function hashBytes(bytes: Uint8Array): string {
   return crypto.createHash("sha256").update(bytes).digest("hex");
@@ -78,8 +114,13 @@ export async function persistDocumentDiff(
   let wrote = false;
 
   await enqueuePersist(documentName, async () => {
+    // Capture fullState, nextVector, and diff synchronously BEFORE any await.
+    // Capturing nextVector AFTER `await prisma.boardUpdate.create(...)` would
+    // advance the vector past concurrent writes that arrived during the await,
+    // causing subsequent diffs to be empty and silently dropping those objects.
     const fullState = Y.encodeStateAsUpdate(document);
     const nextHash = hashBytes(fullState);
+    const nextVector = Y.encodeStateVector(document);
     const prev = persistedDocs.get(documentName);
 
     if (prev && prev.fullStateHash === nextHash) {
@@ -95,7 +136,7 @@ export async function persistDocumentDiff(
 
     if (diff.byteLength <= EMPTY_UPDATE_BYTES && !prev) {
       persistedDocs.set(documentName, {
-        stateVector: Y.encodeStateVector(document),
+        stateVector: nextVector,
         fullStateHash: nextHash,
       });
       return;
@@ -109,7 +150,7 @@ export async function persistDocumentDiff(
     });
 
     persistedDocs.set(documentName, {
-      stateVector: Y.encodeStateVector(document),
+      stateVector: nextVector,
       fullStateHash: nextHash,
     });
     wrote = true;
@@ -195,15 +236,32 @@ export async function handleStoreDocument(
   await persistDocumentDiff(data.documentName, data.document);
 }
 
-export async function handleAfterUnloadDocument(
-  data: Pick<afterUnloadDocumentPayload, "documentName">
+export async function handleAfterStoreDocument(
+  data: Pick<onStoreDocumentPayload, "documentName" | "document">
 ): Promise<void> {
-  const pending = persistChains.get(data.documentName);
-  if (pending) {
-    await pending.catch(() => undefined);
-    persistChains.delete(data.documentName);
+  // If a WebSocket client connected mid-close, Hocuspocus will not unload the
+  // document, so release any closing barrier waiter immediately.
+  if (data.document.getConnectionsCount() > 0) {
+    notifyUnloadWaiters(data.documentName);
   }
-  persistedDocs.delete(data.documentName);
+}
+
+export async function handleAfterUnloadDocument(
+  data: Pick<afterUnloadDocumentPayload, "documentName" | "instance">
+): Promise<void> {
+  try {
+    // Only clear tracking state if no newer document instance replaced it.
+    if (!data.instance.documents.has(data.documentName)) {
+      const pending = persistChains.get(data.documentName);
+      if (pending) {
+        await pending.catch(() => undefined);
+        persistChains.delete(data.documentName);
+      }
+      persistedDocs.delete(data.documentName);
+    }
+  } finally {
+    notifyUnloadWaiters(data.documentName);
+  }
 }
 
 export function createHocuspocusServer(options?: {
@@ -222,8 +280,82 @@ export function createHocuspocusServer(options?: {
     onAuthenticate: handleAuthenticate,
     onLoadDocument: handleLoadDocument,
     onStoreDocument: handleStoreDocument,
+    afterStoreDocument: handleAfterStoreDocument,
     afterUnloadDocument: handleAfterUnloadDocument,
   });
 }
 
 export const hocuspocusServer = createHocuspocusServer();
+
+export type HocuspocusDirectConnection = Awaited<
+  ReturnType<Hocuspocus["openDirectConnection"]>
+>;
+
+interface ActiveBoardConnection {
+  connectionPromise: Promise<HocuspocusDirectConnection>;
+  refCount: number;
+}
+
+const activeBoardConnections = new Map<string, ActiveBoardConnection>();
+const closingBoardConnections = new Map<string, Promise<void>>();
+
+/**
+ * Concurrency-safe wrapper around Hocuspocus `openDirectConnection`.
+ *
+ * Hocuspocus v2 has an async gap between `createDocument()` and
+ * `addDirectConnection()` that can race with `unloadDocument()` under many
+ * concurrent requests. Reference-counting a single shared DirectConnection per
+ * boardId (with a closing barrier) ensures the live Y.Doc is never closed
+ * while other REST requests are active.
+ */
+export async function withBoardConnection<T>(
+  boardId: string,
+  context: Record<string, unknown>,
+  fn: (connection: HocuspocusDirectConnection) => Promise<T>,
+  instance: Hocuspocus = hocuspocusServer
+): Promise<T> {
+  while (closingBoardConnections.has(boardId)) {
+    await closingBoardConnections.get(boardId)?.catch(() => undefined);
+  }
+
+  let entry = activeBoardConnections.get(boardId);
+  if (!entry) {
+    const connectionPromise = instance.openDirectConnection(boardId, context);
+    entry = { connectionPromise, refCount: 0 };
+    activeBoardConnections.set(boardId, entry);
+  }
+
+  entry.refCount += 1;
+
+  let connection: HocuspocusDirectConnection | null = null;
+  try {
+    connection = await entry.connectionPromise;
+    if (!connection.document) {
+      throw new Error(`Document unavailable for board ${boardId}`);
+    }
+    return await fn(connection);
+  } finally {
+    entry.refCount -= 1;
+    if (entry.refCount === 0 && activeBoardConnections.get(boardId) === entry) {
+      activeBoardConnections.delete(boardId);
+      if (connection) {
+        const closingPromise = Promise.resolve(connection.disconnect())
+          .then(async () => {
+            // Hocuspocus v2 fires `afterStoreDocument -> unloadDocument` without
+            // awaiting it inside `disconnect()`. Wait for that single unload
+            // cycle to complete (instead of calling unloadDocument() a second
+            // time) when no WS or direct connections remain.
+            await waitForUnloadOrActive(boardId, instance);
+          })
+          .finally(() => {
+            notifyUnloadWaiters(boardId);
+            if (closingBoardConnections.get(boardId) === closingPromise) {
+              closingBoardConnections.delete(boardId);
+            }
+          });
+        closingBoardConnections.set(boardId, closingPromise);
+        await closingPromise;
+      }
+    }
+  }
+}

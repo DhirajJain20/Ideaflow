@@ -1,5 +1,5 @@
 import type { NextFunction, Request, RequestHandler, Response } from "express";
-import { z, type ZodSchema } from "zod";
+import { z } from "zod";
 
 export const uuidSchema = z.string().uuid();
 
@@ -12,7 +12,7 @@ export function asyncHandler(
 }
 
 export function parseBody<T>(
-  schema: ZodSchema<T>,
+  schema: z.ZodType<T, z.ZodTypeDef, unknown>,
   body: unknown,
   res: Response
 ): T | null {

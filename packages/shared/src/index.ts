@@ -56,3 +56,5 @@ export const UpdateObjectSchema = z
   .partial()
   .passthrough();
 export type UpdateObjectInput = z.infer<typeof UpdateObjectSchema>;
+
+export * from "./yjs.js";

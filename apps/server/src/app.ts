@@ -1,4 +1,5 @@
-import "./env.js";
+import { env } from "./env.js";
+import cors from "cors";
 import express, { type NextFunction, type Request, type Response } from "express";
 import { ZodError } from "zod";
 import { authRouter } from "./routes/auth.js";
@@ -9,6 +10,13 @@ import { workspacesRouter } from "./routes/workspaces.js";
 
 export function createApp() {
   const app = express();
+  app.use(
+    cors({
+      origin: env.CLIENT_ORIGIN,
+      credentials: true,
+      allowedHeaders: ["Content-Type", "Authorization"],
+    })
+  );
   app.use(express.json());
 
   app.get("/health", (_req: Request, res: Response) => {

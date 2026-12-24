@@ -2,6 +2,7 @@ import {
   HocuspocusProvider,
   type WebSocketStatus,
 } from "@hocuspocus/provider";
+import { IndexeddbPersistence } from "y-indexeddb";
 import * as Y from "yjs";
 import { getObjectsMap } from "@mirro/shared";
 
@@ -20,6 +21,7 @@ export interface BoardYjsCallbacks {
 export interface BoardYjsConnection {
   doc: Y.Doc;
   provider: HocuspocusProvider;
+  persistence: IndexeddbPersistence;
   objectsMap: Y.Map<Y.Map<unknown>>;
 }
 
@@ -31,6 +33,14 @@ export function createBoardYjsConnection(params: {
 }): BoardYjsConnection {
   const doc = new Y.Doc();
   const objectsMap = getObjectsMap(doc);
+
+  // Local IndexedDB cache for offline reload & CRDT merge on reconnect.
+  // y-indexeddb applies loaded updates with the persistence instance as origin
+  // (NOT LOCAL_ORIGIN), so they never pollute Y.UndoManager.
+  const persistence = new IndexeddbPersistence(
+    `mirro-board-${params.boardId}`,
+    doc
+  );
 
   const provider = new HocuspocusProvider({
     url: params.wsUrl ?? DEFAULT_WS_URL,
@@ -51,5 +61,5 @@ export function createBoardYjsConnection(params: {
     },
   });
 
-  return { doc, provider, objectsMap };
+  return { doc, provider, persistence, objectsMap };
 }

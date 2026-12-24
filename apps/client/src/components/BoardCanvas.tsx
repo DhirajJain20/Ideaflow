@@ -20,6 +20,7 @@ import {
   type Role,
 } from "@mirro/shared";
 import { useBoardSync } from "../hooks/useBoardSync";
+import { usePresence } from "../hooks/usePresence";
 import { useUndoManager } from "../hooks/useUndoManager";
 import {
   getBoundaryPoint,
@@ -32,6 +33,8 @@ import {
 import { LOCAL_ORIGIN } from "../lib/yjs";
 import { useCanvasStore } from "../store/canvasStore";
 import { CanvasToolbar } from "./CanvasToolbar";
+import { LiveCursorsOverlay } from "./LiveCursorsOverlay";
+import { OfflineBanner, PresenceBar } from "./PresenceBar";
 import { PropertiesBar } from "./PropertiesBar";
 import { SelectionTransformer } from "./SelectionTransformer";
 import { BoardObjectRenderer } from "./shapes/BoardObjectRenderer";
@@ -52,6 +55,7 @@ interface BoardCanvasProps {
   boardId: string;
   token: string | null;
   userId?: string;
+  userName?: string;
   boardTitle: string;
   role: Role;
 }
@@ -174,6 +178,7 @@ export function BoardCanvas({
   boardId,
   token,
   userId,
+  userName,
   boardTitle,
   role,
 }: BoardCanvasProps) {
@@ -213,10 +218,21 @@ export function BoardCanvas({
   const setSelectedIds = useCanvasStore((s) => s.setSelectedIds);
   const setDefaultColor = useCanvasStore((s) => s.setDefaultColor);
 
-  const { doc, objectsMap, objects, status, isSynced, authError } =
+  const { doc, provider, objectsMap, objects, syncStatus, authError } =
     useBoardSync(boardId, token);
   const { undo, redo, stopCapturing, canUndo, canRedo } =
     useUndoManager(objectsMap);
+  const localPresenceUser = useMemo(
+    () =>
+      userId
+        ? { id: userId, name: userName ?? "Collaborator", role }
+        : null,
+    [role, userId, userName]
+  );
+  const { peers, onlineUsers, updateCursor, clearCursor } = usePresence(
+    provider,
+    localPresenceUser
+  );
 
   const sortedObjects = useMemo(
     () => sortObjectsForRender(objects),
@@ -500,6 +516,11 @@ export function BoardCanvas({
   };
 
   const handleMouseMove = (e: Konva.KonvaEventObject<MouseEvent>) => {
+    const world = getWorldPointer();
+    if (world && !panStateRef.current.active) {
+      updateCursor(world.x, world.y);
+    }
+
     if (panStateRef.current.active) {
       const dx = e.evt.clientX - panStateRef.current.lastX;
       const dy = e.evt.clientY - panStateRef.current.lastY;
@@ -510,7 +531,6 @@ export function BoardCanvas({
     }
 
     if (connectorDraft) {
-      const world = getWorldPointer();
       if (!world) return;
       const hoverTo = hitTestConnectableObject(
         objects,
@@ -532,7 +552,6 @@ export function BoardCanvas({
     }
 
     if (marquee) {
-      const world = getWorldPointer();
       if (!world) return;
       setMarquee((prev) =>
         prev ? { ...prev, currentX: world.x, currentY: world.y } : null
@@ -876,11 +895,11 @@ export function BoardCanvas({
   const zoomPercent = Math.round(viewport.scale * 100);
 
   const syncLabel =
-    authError || status === "disconnected"
-      ? "Disconnected"
-      : status === "connected" && isSynced
-        ? "Synced"
-        : "Connecting";
+    syncStatus === "synced"
+      ? "Synced"
+      : syncStatus === "connecting"
+        ? "Connecting"
+        : "Offline";
 
   const syncDotClass =
     syncLabel === "Synced"
@@ -974,6 +993,7 @@ export function BoardCanvas({
       onAuxClick={(e) => {
         if (e.button === 1) e.preventDefault();
       }}
+      onMouseLeave={clearCursor}
     >
       {/* Top bar overlay */}
       <header className="pointer-events-none fixed inset-x-0 top-0 z-10 flex items-center justify-between p-3">
@@ -1040,7 +1060,10 @@ export function BoardCanvas({
           )}
         </div>
 
-        <div className="pointer-events-auto flex items-center gap-1 rounded-xl border border-slate-200 bg-white/95 px-2 py-1.5 shadow-sm backdrop-blur">
+        <div className="pointer-events-auto flex items-center gap-2">
+          <PresenceBar onlineUsers={onlineUsers} />
+
+          <div className="flex items-center gap-1 rounded-xl border border-slate-200 bg-white/95 px-2 py-1.5 shadow-sm backdrop-blur">
           <button
             type="button"
             title="Zoom out"
@@ -1077,8 +1100,16 @@ export function BoardCanvas({
             <RotateCcw className="h-3.5 w-3.5" />
             Reset
           </button>
+          </div>
         </div>
       </header>
+
+      {/* Offline status banner */}
+      {syncStatus === "offline" && !authError && (
+        <div className="pointer-events-none fixed inset-x-0 top-16 z-10 flex justify-center px-3">
+          <OfflineBanner />
+        </div>
+      )}
 
       {/* Bottom floating controls */}
       <div className="pointer-events-none fixed inset-x-0 bottom-5 z-10 flex flex-col items-center gap-2">
@@ -1191,6 +1222,9 @@ export function BoardCanvas({
           </Layer>
         </Stage>
       )}
+
+      {/* Live remote peer cursors projected from world coordinates */}
+      <LiveCursorsOverlay peers={peers} viewport={viewport} />
     </div>
   );
 }

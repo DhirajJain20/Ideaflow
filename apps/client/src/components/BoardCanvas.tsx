@@ -1,10 +1,20 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-import { Group, Layer, Line, Rect, Stage, Text } from "react-konva";
+import { Layer, Stage } from "react-konva";
 import type Konva from "konva";
 import { ArrowLeft, Lock, Minus, Plus, RotateCcw } from "lucide-react";
-import type { Role } from "@mirro/shared";
+import {
+  createBoardObjectInDoc,
+  type BoardObject,
+  type BoardObjectType,
+  type CreateObjectInput,
+  type Role,
+} from "@mirro/shared";
+import { useBoardSync } from "../hooks/useBoardSync";
+import { LOCAL_ORIGIN } from "../lib/yjs";
 import { useCanvasStore } from "../store/canvasStore";
+import { CanvasToolbar } from "./CanvasToolbar";
+import { BoardObjectRenderer } from "./shapes/BoardObjectRenderer";
 
 const GRID_BASE_SPACING = 28;
 const ZOOM_STEP = 1.2;
@@ -17,6 +27,9 @@ const ROLE_BADGE_STYLES: Record<Role, string> = {
 };
 
 interface BoardCanvasProps {
+  boardId: string;
+  token: string | null;
+  userId?: string;
   boardTitle: string;
   role: Role;
 }
@@ -32,7 +45,98 @@ function isEditableElement(target: EventTarget | null): boolean {
   );
 }
 
-export function BoardCanvas({ boardTitle, role }: BoardCanvasProps) {
+function getLayerTier(type: BoardObjectType): number {
+  if (type === "frame") return 0;
+  if (type === "connector") return 1;
+  return 2;
+}
+
+function sortObjectsForRender(objects: BoardObject[]): BoardObject[] {
+  return [...objects].sort((a, b) => {
+    const tierDiff = getLayerTier(a.type) - getLayerTier(b.type);
+    if (tierDiff !== 0) return tierDiff;
+    const zDiff = (a.zIndex ?? 0) - (b.zIndex ?? 0);
+    if (zDiff !== 0) return zDiff;
+    return a.id.localeCompare(b.id);
+  });
+}
+
+function buildDefaultObject(
+  type: BoardObjectType,
+  centerX: number,
+  centerY: number,
+  defaultColor: string
+): CreateObjectInput {
+  switch (type) {
+    case "sticky":
+      return {
+        type,
+        x: Math.round(centerX - 90),
+        y: Math.round(centerY - 70),
+        w: 180,
+        h: 140,
+        text: "New note",
+        color: defaultColor,
+      };
+    case "rect":
+      return {
+        type,
+        x: Math.round(centerX - 90),
+        y: Math.round(centerY - 55),
+        w: 180,
+        h: 110,
+        text: "",
+        color: "#ffffff",
+      };
+    case "ellipse":
+      return {
+        type,
+        x: Math.round(centerX - 70),
+        y: Math.round(centerY - 70),
+        w: 140,
+        h: 140,
+        text: "",
+        color: "#e0f2fe",
+      };
+    case "text":
+      return {
+        type,
+        x: Math.round(centerX - 90),
+        y: Math.round(centerY - 16),
+        w: 180,
+        h: 36,
+        text: "Text label",
+        color: "#0f172a",
+      };
+    case "connector":
+      return {
+        type,
+        x: Math.round(centerX - 80),
+        y: Math.round(centerY - 20),
+        w: 160,
+        h: 40,
+        text: "",
+        color: "#475569",
+      };
+    case "frame":
+      return {
+        type,
+        x: Math.round(centerX - 210),
+        y: Math.round(centerY - 150),
+        w: 420,
+        h: 300,
+        text: "Frame",
+      };
+  }
+}
+
+export function BoardCanvas({
+  boardId,
+  token,
+  userId,
+  boardTitle,
+  role,
+}: BoardCanvasProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const stageRef = useRef<Konva.Stage | null>(null);
   const panStateRef = useRef<{
@@ -47,10 +151,29 @@ export function BoardCanvas({ boardTitle, role }: BoardCanvasProps) {
 
   const viewport = useCanvasStore((s) => s.viewport);
   const activeTool = useCanvasStore((s) => s.activeTool);
+  const defaultColor = useCanvasStore((s) => s.defaultColor);
   const readOnly = useCanvasStore((s) => s.readOnly);
   const panBy = useCanvasStore((s) => s.panBy);
   const zoomAroundPoint = useCanvasStore((s) => s.zoomAroundPoint);
   const resetViewport = useCanvasStore((s) => s.resetViewport);
+
+  const { doc, objects, status, isSynced, authError } = useBoardSync(
+    boardId,
+    token
+  );
+
+  const sortedObjects = useMemo(
+    () => sortObjectsForRender(objects),
+    [objects]
+  );
+
+  const objectsById = useMemo(() => {
+    const map = new Map<string, BoardObject>();
+    for (const obj of objects) {
+      map.set(obj.id, obj);
+    }
+    return map;
+  }, [objects]);
 
   // Track container dimensions crisply via ResizeObserver
   useEffect(() => {
@@ -161,6 +284,23 @@ export function BoardCanvas({ boardTitle, role }: BoardCanvasProps) {
     }
   };
 
+  const handleCreateObject = (type: BoardObjectType) => {
+    if (!doc || readOnly) return;
+
+    const worldCenterX = (size.width / 2 - viewport.x) / viewport.scale;
+    const worldCenterY = (size.height / 2 - viewport.y) / viewport.scale;
+    const input = buildDefaultObject(
+      type,
+      worldCenterX,
+      worldCenterY,
+      defaultColor
+    );
+
+    doc.transact(() => {
+      createBoardObjectInDoc(doc, input, undefined, userId);
+    }, LOCAL_ORIGIN);
+  };
+
   // Efficient infinite dot grid synced to stage transform via CSS (no Konva Line nodes)
   let gridSpacing = GRID_BASE_SPACING * viewport.scale;
   while (gridSpacing < 14) gridSpacing *= 2;
@@ -178,6 +318,27 @@ export function BoardCanvas({ boardTitle, role }: BoardCanvasProps) {
   const centerX = size.width / 2;
   const centerY = size.height / 2;
   const zoomPercent = Math.round(viewport.scale * 100);
+
+  const syncLabel =
+    authError || status === "disconnected"
+      ? "Disconnected"
+      : status === "connected" && isSynced
+        ? "Synced"
+        : "Connecting";
+
+  const syncDotClass =
+    syncLabel === "Synced"
+      ? "bg-emerald-500"
+      : syncLabel === "Connecting"
+        ? "bg-amber-500 animate-pulse"
+        : "bg-rose-500";
+
+  const syncPillClass =
+    syncLabel === "Synced"
+      ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+      : syncLabel === "Connecting"
+        ? "border-amber-200 bg-amber-50 text-amber-700"
+        : "border-rose-200 bg-rose-50 text-rose-700";
 
   return (
     <div
@@ -221,6 +382,14 @@ export function BoardCanvas({ boardTitle, role }: BoardCanvasProps) {
               Read-only
             </span>
           )}
+
+          <span
+            title={authError ?? syncLabel}
+            className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] font-medium ${syncPillClass}`}
+          >
+            <span className={`h-1.5 w-1.5 rounded-full ${syncDotClass}`} />
+            {syncLabel}
+          </span>
         </div>
 
         <div className="pointer-events-auto flex items-center gap-1 rounded-xl border border-slate-200 bg-white/95 px-2 py-1.5 shadow-sm backdrop-blur">
@@ -263,6 +432,14 @@ export function BoardCanvas({ boardTitle, role }: BoardCanvasProps) {
         </div>
       </header>
 
+      {/* Bottom floating toolbar */}
+      <div className="pointer-events-none fixed inset-x-0 bottom-5 z-10 flex justify-center">
+        <CanvasToolbar
+          readOnly={readOnly}
+          onCreateObject={handleCreateObject}
+        />
+      </div>
+
       {size.width > 0 && size.height > 0 && (
         <Stage
           ref={stageRef}
@@ -277,44 +454,14 @@ export function BoardCanvas({ boardTitle, role }: BoardCanvasProps) {
           onMouseMove={handleMouseMove}
           onMouseUp={handleMouseUp}
         >
-          <Layer listening={false}>
-            {/* Lightweight origin guide so pan & zoom are visibly anchored */}
-            <Group x={200} y={160}>
-              <Line
-                points={[-14, 0, 14, 0]}
-                stroke="#94a3b8"
-                strokeWidth={1.5}
+          <Layer>
+            {sortedObjects.map((obj) => (
+              <BoardObjectRenderer
+                key={obj.id}
+                obj={obj}
+                objectsById={objectsById}
               />
-              <Line
-                points={[0, -14, 0, 14]}
-                stroke="#94a3b8"
-                strokeWidth={1.5}
-              />
-              <Rect
-                x={24}
-                y={-28}
-                width={250}
-                height={56}
-                cornerRadius={10}
-                fill="rgba(255,255,255,0.85)"
-                stroke="#e2e8f0"
-                strokeWidth={1}
-              />
-              <Text
-                x={38}
-                y={-15}
-                text="Scroll to zoom · Space or middle-drag to pan"
-                fontSize={11}
-                fill="#64748b"
-              />
-              <Text
-                x={38}
-                y={4}
-                text="Realtime Yjs objects arrive in Milestone 2.2"
-                fontSize={10}
-                fill="#94a3b8"
-              />
-            </Group>
+            ))}
           </Layer>
         </Stage>
       )}

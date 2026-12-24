@@ -23,6 +23,8 @@ export function BoardPage() {
 
   const [boardTitle, setBoardTitle] = useState<string>("");
   const [role, setRole] = useState<Role | null>(null);
+  const [activeTokenForSync, setActiveTokenForSync] = useState<string | null>(null);
+  const [currentUserId, setCurrentUserId] = useState<string | undefined>(undefined);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -68,6 +70,8 @@ export function BoardPage() {
         if (cancelled) return;
 
         setUser(meRes.user);
+        setCurrentUserId(meRes.user.id);
+        setActiveTokenForSync(tokenToUse);
         setBoardTitle(boardRes.board.title);
         setRole(boardRes.role);
         setReadOnly(
@@ -133,5 +137,13 @@ export function BoardPage() {
     );
   }
 
-  return <BoardCanvas boardTitle={boardTitle} role={role} />;
+  return (
+    <BoardCanvas
+      boardId={boardId ?? ""}
+      token={activeTokenForSync}
+      userId={currentUserId}
+      boardTitle={boardTitle}
+      role={role}
+    />
+  );
 }

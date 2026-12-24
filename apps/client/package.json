@@ -10,6 +10,7 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "@hocuspocus/provider": "^2.15.2",
     "@mirro/shared": "*",
     "konva": "^9.3.18",
     "lucide-react": "^0.469.0",
@@ -17,6 +18,7 @@
     "react-dom": "^18.3.1",
     "react-konva": "^18.2.10",
     "react-router-dom": "^6.28.2",
+    "yjs": "^13.6.20",
     "zustand": "^5.0.3"
   },
   "devDependencies": {

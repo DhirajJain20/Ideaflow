@@ -1,26 +1,52 @@
 import { Group, Rect, Text } from "react-konva";
-import type { BoardObject } from "@mirro/shared";
+import type { ShapeInteractionProps } from "./types";
 
-interface ShapeProps {
-  obj: BoardObject;
-}
-
-export function RectShape({ obj }: ShapeProps) {
-  const fill = typeof obj.color === "string" && obj.color ? obj.color : "#ffffff";
+export function RectShape({
+  obj,
+  isSelected,
+  isEditing,
+  draggable,
+  interactive,
+  onSelect,
+  onDragStart,
+  onDragMove,
+  onDragEnd,
+  onDblClick,
+  registerGroupNode,
+  registerTransformNode,
+}: ShapeInteractionProps) {
+  const fill =
+    typeof obj.color === "string" && obj.color ? obj.color : "#ffffff";
   const width = Math.max(0, obj.w);
   const height = Math.max(0, obj.h);
 
   return (
-    <Group x={obj.x} y={obj.y} rotation={obj.rotation ?? 0}>
+    <Group
+      ref={(node) => {
+        registerGroupNode(obj.id, node);
+        registerTransformNode(obj.id, node);
+      }}
+      x={obj.x}
+      y={obj.y}
+      rotation={obj.rotation ?? 0}
+      draggable={draggable}
+      listening={interactive}
+      attrs={{ "data-object-id": obj.id }}
+      onClick={onSelect}
+      onDragStart={onDragStart}
+      onDragMove={onDragMove}
+      onDragEnd={onDragEnd}
+      onDblClick={onDblClick}
+    >
       <Rect
         width={width}
         height={height}
         fill={fill}
-        stroke="#64748b"
-        strokeWidth={1.5}
+        stroke={isSelected ? "#4f46e5" : "#64748b"}
+        strokeWidth={isSelected ? 2 : 1.5}
         cornerRadius={6}
       />
-      {obj.text && (
+      {!isEditing && obj.text && (
         <Text
           x={8}
           y={8}

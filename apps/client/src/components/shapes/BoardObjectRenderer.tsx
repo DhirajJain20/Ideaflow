@@ -5,28 +5,25 @@ import { FrameShape } from "./FrameShape";
 import { RectShape } from "./RectShape";
 import { StickyShape } from "./StickyShape";
 import { TextShape } from "./TextShape";
+import type { ShapeInteractionProps } from "./types";
 
-interface BoardObjectRendererProps {
-  obj: BoardObject;
+interface BoardObjectRendererProps extends ShapeInteractionProps {
   objectsById: ReadonlyMap<string, BoardObject>;
 }
 
-export function BoardObjectRenderer({
-  obj,
-  objectsById,
-}: BoardObjectRendererProps) {
-  switch (obj.type) {
+export function BoardObjectRenderer(props: BoardObjectRendererProps) {
+  switch (props.obj.type) {
     case "frame":
-      return <FrameShape obj={obj} />;
+      return <FrameShape {...props} />;
     case "connector":
-      return <ConnectorShape obj={obj} objectsById={objectsById} />;
+      return <ConnectorShape {...props} />;
     case "sticky":
-      return <StickyShape obj={obj} />;
+      return <StickyShape {...props} />;
     case "rect":
-      return <RectShape obj={obj} />;
+      return <RectShape {...props} />;
     case "ellipse":
-      return <EllipseShape obj={obj} />;
+      return <EllipseShape {...props} />;
     case "text":
-      return <TextShape obj={obj} />;
+      return <TextShape {...props} />;
   }
 }

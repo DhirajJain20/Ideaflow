@@ -18,7 +18,7 @@ interface CanvasToolbarProps {
 }
 
 const CREATE_ITEMS: Array<{
-  type: BoardObjectType;
+  type: Exclude<BoardObjectType, "connector">;
   label: string;
   Icon: ComponentType<{ className?: string }>;
 }> = [
@@ -26,7 +26,6 @@ const CREATE_ITEMS: Array<{
   { type: "rect", label: "Rectangle", Icon: Square },
   { type: "ellipse", label: "Ellipse", Icon: Circle },
   { type: "text", label: "Text", Icon: Type },
-  { type: "connector", label: "Connector", Icon: ArrowRight },
   { type: "frame", label: "Frame", Icon: Frame },
 ];
 
@@ -80,6 +79,19 @@ export function CanvasToolbar({
               <Icon className="h-4 w-4" />
             </button>
           ))}
+
+          <button
+            type="button"
+            title="Connector (drag between shapes or points)"
+            onClick={() => setActiveTool("connector")}
+            className={`rounded-xl p-2 transition ${
+              activeTool === "connector"
+                ? "bg-indigo-50 text-indigo-700"
+                : "text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+            }`}
+          >
+            <ArrowRight className="h-4 w-4" />
+          </button>
         </>
       )}
     </div>

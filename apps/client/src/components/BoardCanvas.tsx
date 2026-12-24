@@ -1,23 +1,45 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-import { Layer, Stage } from "react-konva";
+import { Arrow, Layer, Rect, Stage } from "react-konva";
 import type Konva from "konva";
-import { ArrowLeft, Lock, Minus, Plus, RotateCcw } from "lucide-react";
+import {
+  ArrowLeft,
+  Lock,
+  Minus,
+  Plus,
+  Redo2,
+  RotateCcw,
+  Undo2,
+} from "lucide-react";
 import {
   createBoardObjectInDoc,
+  patchBoardObjectInDoc,
   type BoardObject,
   type BoardObjectType,
   type CreateObjectInput,
   type Role,
 } from "@mirro/shared";
 import { useBoardSync } from "../hooks/useBoardSync";
+import { useUndoManager } from "../hooks/useUndoManager";
+import {
+  getBoundaryPoint,
+  getLayerTier,
+  getObjectBoundingBox,
+  hitTestConnectableObject,
+  normalizeRect,
+  rectsIntersect,
+} from "../lib/geometry";
 import { LOCAL_ORIGIN } from "../lib/yjs";
 import { useCanvasStore } from "../store/canvasStore";
 import { CanvasToolbar } from "./CanvasToolbar";
+import { PropertiesBar } from "./PropertiesBar";
+import { SelectionTransformer } from "./SelectionTransformer";
 import { BoardObjectRenderer } from "./shapes/BoardObjectRenderer";
+import { TextEditorOverlay } from "./TextEditorOverlay";
 
 const GRID_BASE_SPACING = 28;
 const ZOOM_STEP = 1.2;
+const DRAG_SYNC_THROTTLE_MS = 60;
 
 const ROLE_BADGE_STYLES: Record<Role, string> = {
   owner: "bg-indigo-50 text-indigo-700 border-indigo-200",
@@ -34,6 +56,30 @@ interface BoardCanvasProps {
   role: Role;
 }
 
+interface MarqueeDraft {
+  startX: number;
+  startY: number;
+  currentX: number;
+  currentY: number;
+}
+
+interface ConnectorDraft {
+  startX: number;
+  startY: number;
+  currentX: number;
+  currentY: number;
+  fromId: string | null;
+  hoverToId: string | null;
+}
+
+interface DragSession {
+  active: boolean;
+  leaderId: string;
+  leaderStartX: number;
+  leaderStartY: number;
+  initialPositions: Map<string, { x: number; y: number }>;
+}
+
 function isEditableElement(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
   const tag = target.tagName;
@@ -43,12 +89,6 @@ function isEditableElement(target: EventTarget | null): boolean {
     tag === "SELECT" ||
     target.isContentEditable
   );
-}
-
-function getLayerTier(type: BoardObjectType): number {
-  if (type === "frame") return 0;
-  if (type === "connector") return 1;
-  return 2;
 }
 
 function sortObjectsForRender(objects: BoardObject[]): BoardObject[] {
@@ -139,28 +179,44 @@ export function BoardCanvas({
 }: BoardCanvasProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const stageRef = useRef<Konva.Stage | null>(null);
+  const groupNodesRef = useRef<Map<string, Konva.Node>>(new Map());
+  const transformNodesRef = useRef<Map<string, Konva.Node>>(new Map());
   const panStateRef = useRef<{
     active: boolean;
     lastX: number;
     lastY: number;
   }>({ active: false, lastX: 0, lastY: 0 });
+  const dragSessionRef = useRef<DragSession | null>(null);
+  const dragThrottleTimerRef = useRef<number | null>(null);
+  const pendingDragPositionsRef = useRef<Map<string, { x: number; y: number }>>(
+    new Map()
+  );
 
   const [size, setSize] = useState({ width: 0, height: 0 });
   const [spacePressed, setSpacePressed] = useState(false);
   const [isPanning, setIsPanning] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [marquee, setMarquee] = useState<MarqueeDraft | null>(null);
+  const [connectorDraft, setConnectorDraft] = useState<ConnectorDraft | null>(
+    null
+  );
 
   const viewport = useCanvasStore((s) => s.viewport);
   const activeTool = useCanvasStore((s) => s.activeTool);
+  const selectedIds = useCanvasStore((s) => s.selectedIds);
   const defaultColor = useCanvasStore((s) => s.defaultColor);
   const readOnly = useCanvasStore((s) => s.readOnly);
   const panBy = useCanvasStore((s) => s.panBy);
   const zoomAroundPoint = useCanvasStore((s) => s.zoomAroundPoint);
   const resetViewport = useCanvasStore((s) => s.resetViewport);
+  const setActiveTool = useCanvasStore((s) => s.setActiveTool);
+  const setSelectedIds = useCanvasStore((s) => s.setSelectedIds);
+  const setDefaultColor = useCanvasStore((s) => s.setDefaultColor);
 
-  const { doc, objects, status, isSynced, authError } = useBoardSync(
-    boardId,
-    token
-  );
+  const { doc, objectsMap, objects, status, isSynced, authError } =
+    useBoardSync(boardId, token);
+  const { undo, redo, stopCapturing, canUndo, canRedo } =
+    useUndoManager(objectsMap);
 
   const sortedObjects = useMemo(
     () => sortObjectsForRender(objects),
@@ -174,6 +230,101 @@ export function BoardCanvas({
     }
     return map;
   }, [objects]);
+
+  const editingObject = editingId ? (objectsById.get(editingId) ?? null) : null;
+
+  const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
+
+  const firstSelectedColor = useMemo(() => {
+    const firstId = selectedIds[0];
+    if (!firstId) return undefined;
+    const obj = objectsById.get(firstId);
+    return typeof obj?.color === "string" ? obj.color : undefined;
+  }, [objectsById, selectedIds]);
+
+  // Clear stale selections if objects are deleted remotely or via undo
+  useEffect(() => {
+    if (selectedIds.length === 0) return;
+    const next = selectedIds.filter((id) => objectsById.has(id));
+    if (next.length !== selectedIds.length) {
+      setSelectedIds(next);
+    }
+  }, [objectsById, selectedIds, setSelectedIds]);
+
+  // Reset editing/selection when switching boards
+  useEffect(() => {
+    setSelectedIds([]);
+    setEditingId(null);
+    setMarquee(null);
+    setConnectorDraft(null);
+  }, [boardId, setSelectedIds]);
+
+  // Cleanup any pending throttled drag sync on unmount
+  useEffect(() => {
+    return () => {
+      if (dragThrottleTimerRef.current !== null) {
+        window.clearTimeout(dragThrottleTimerRef.current);
+        dragThrottleTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const registerGroupNode = useCallback(
+    (id: string, node: Konva.Node | null) => {
+      if (node) {
+        groupNodesRef.current.set(id, node);
+      } else {
+        groupNodesRef.current.delete(id);
+      }
+    },
+    []
+  );
+
+  const registerTransformNode = useCallback(
+    (id: string, node: Konva.Node | null) => {
+      if (node) {
+        transformNodesRef.current.set(id, node);
+      } else {
+        transformNodesRef.current.delete(id);
+      }
+    },
+    []
+  );
+
+  const getWorldPointer = useCallback(() => {
+    const stage = stageRef.current;
+    if (!stage) return null;
+    const pointer = stage.getPointerPosition();
+    if (!pointer) return null;
+    return {
+      x: (pointer.x - viewport.x) / viewport.scale,
+      y: (pointer.y - viewport.y) / viewport.scale,
+    };
+  }, [viewport.scale, viewport.x, viewport.y]);
+
+  const flushPendingDragPatches = useCallback(() => {
+    if (!doc || pendingDragPositionsRef.current.size === 0) return;
+    const snapshot = Array.from(pendingDragPositionsRef.current.entries());
+    pendingDragPositionsRef.current.clear();
+
+    doc.transact(() => {
+      for (const [id, pos] of snapshot) {
+        patchBoardObjectInDoc(doc, id, { x: pos.x, y: pos.y }, userId);
+      }
+    }, LOCAL_ORIGIN);
+  }, [doc, userId]);
+
+  const handleDeleteSelected = useCallback(() => {
+    if (!doc || !objectsMap || readOnly || selectedIds.length === 0) return;
+    const idsToDelete = [...selectedIds];
+    doc.transact(() => {
+      for (const id of idsToDelete) {
+        objectsMap.delete(id);
+      }
+    }, LOCAL_ORIGIN);
+    stopCapturing();
+    setSelectedIds([]);
+  }, [doc, objectsMap, readOnly, selectedIds, setSelectedIds, stopCapturing]);
 
   // Track container dimensions crisply via ResizeObserver
   useEffect(() => {
@@ -193,12 +344,49 @@ export function BoardCanvas({
     return () => observer.disconnect();
   }, []);
 
-  // Track Spacebar hold for temporary panning
+  // Track Spacebar panning & keyboard shortcuts (Undo / Redo / Delete)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.code === "Space" && !isEditableElement(e.target)) {
+      if (isEditableElement(e.target) || editingId !== null) {
+        return;
+      }
+
+      if (e.code === "Space") {
         e.preventDefault();
         setSpacePressed(true);
+        return;
+      }
+
+      if (readOnly) return;
+
+      const mod = e.ctrlKey || e.metaKey;
+      const key = e.key.toLowerCase();
+
+      if (mod && key === "z" && !e.shiftKey) {
+        e.preventDefault();
+        undo();
+        return;
+      }
+
+      if (mod && ((key === "z" && e.shiftKey) || key === "y")) {
+        e.preventDefault();
+        redo();
+        return;
+      }
+
+      if ((e.key === "Delete" || e.key === "Backspace") && selectedIds.length > 0) {
+        e.preventDefault();
+        handleDeleteSelected();
+        return;
+      }
+
+      if (e.key === "Escape") {
+        if (connectorDraft) {
+          setConnectorDraft(null);
+          setActiveTool("select");
+        } else if (selectedIds.length > 0) {
+          setSelectedIds([]);
+        }
       }
     };
 
@@ -212,6 +400,8 @@ export function BoardCanvas({
       setSpacePressed(false);
       panStateRef.current.active = false;
       setIsPanning(false);
+      setMarquee(null);
+      setConnectorDraft(null);
     };
 
     window.addEventListener("keydown", onKeyDown);
@@ -223,7 +413,17 @@ export function BoardCanvas({
       window.removeEventListener("keyup", onKeyUp);
       window.removeEventListener("blur", onBlur);
     };
-  }, []);
+  }, [
+    connectorDraft,
+    editingId,
+    handleDeleteSelected,
+    readOnly,
+    redo,
+    selectedIds.length,
+    setActiveTool,
+    setSelectedIds,
+    undo,
+  ]);
 
   // Stop panning even if mouseup occurs outside the canvas
   useEffect(() => {
@@ -264,25 +464,375 @@ export function BoardCanvas({
         lastY: e.evt.clientY,
       };
       setIsPanning(true);
+      return;
+    }
+
+    if (button !== 0) return;
+
+    // Connector drag-to-create (allowed starting on empty stage OR on a shape)
+    if (activeTool === "connector" && !readOnly) {
+      const world = getWorldPointer();
+      if (!world) return;
+      const hitFrom = hitTestConnectableObject(objects, world.x, world.y);
+      setConnectorDraft({
+        startX: world.x,
+        startY: world.y,
+        currentX: world.x,
+        currentY: world.y,
+        fromId: hitFrom?.id ?? null,
+        hoverToId: null,
+      });
+      return;
+    }
+
+    // Marquee selection on empty stage (only in select tool without Space)
+    const clickedEmptyStage = e.target === e.target.getStage();
+    if (activeTool === "select" && clickedEmptyStage) {
+      const world = getWorldPointer();
+      if (!world) return;
+      setMarquee({
+        startX: world.x,
+        startY: world.y,
+        currentX: world.x,
+        currentY: world.y,
+      });
     }
   };
 
   const handleMouseMove = (e: Konva.KonvaEventObject<MouseEvent>) => {
-    if (!panStateRef.current.active) return;
+    if (panStateRef.current.active) {
+      const dx = e.evt.clientX - panStateRef.current.lastX;
+      const dy = e.evt.clientY - panStateRef.current.lastY;
+      panStateRef.current.lastX = e.evt.clientX;
+      panStateRef.current.lastY = e.evt.clientY;
+      panBy(dx, dy);
+      return;
+    }
 
-    const dx = e.evt.clientX - panStateRef.current.lastX;
-    const dy = e.evt.clientY - panStateRef.current.lastY;
-    panStateRef.current.lastX = e.evt.clientX;
-    panStateRef.current.lastY = e.evt.clientY;
-    panBy(dx, dy);
+    if (connectorDraft) {
+      const world = getWorldPointer();
+      if (!world) return;
+      const hoverTo = hitTestConnectableObject(
+        objects,
+        world.x,
+        world.y,
+        connectorDraft.fromId ?? undefined
+      );
+      setConnectorDraft((prev) =>
+        prev
+          ? {
+              ...prev,
+              currentX: world.x,
+              currentY: world.y,
+              hoverToId: hoverTo?.id ?? null,
+            }
+          : null
+      );
+      return;
+    }
+
+    if (marquee) {
+      const world = getWorldPointer();
+      if (!world) return;
+      setMarquee((prev) =>
+        prev ? { ...prev, currentX: world.x, currentY: world.y } : null
+      );
+    }
   };
 
-  const handleMouseUp = () => {
+  const handleMouseUp = (e: Konva.KonvaEventObject<MouseEvent>) => {
     if (panStateRef.current.active) {
       panStateRef.current.active = false;
       setIsPanning(false);
+      return;
+    }
+
+    if (connectorDraft) {
+      const draft = connectorDraft;
+      setConnectorDraft(null);
+
+      if (doc && !readOnly) {
+        const world = getWorldPointer() ?? {
+          x: draft.currentX,
+          y: draft.currentY,
+        };
+        const hitTo = hitTestConnectableObject(
+          objects,
+          world.x,
+          world.y,
+          draft.fromId ?? undefined
+        );
+        const dx = world.x - draft.startX;
+        const dy = world.y - draft.startY;
+        const distance = Math.hypot(dx, dy);
+
+        if ((draft.fromId && hitTo) || distance >= 8) {
+          let newId = "";
+          const input: CreateObjectInput = {
+            type: "connector",
+            x: Math.round(draft.startX),
+            y: Math.round(draft.startY),
+            w: Math.round(dx),
+            h: Math.round(dy),
+            text: "",
+            color: "#475569",
+            ...(draft.fromId && hitTo
+              ? { fromId: draft.fromId, toId: hitTo.id }
+              : {}),
+          };
+
+          doc.transact(() => {
+            newId = createBoardObjectInDoc(doc, input, undefined, userId);
+          }, LOCAL_ORIGIN);
+          stopCapturing();
+          setSelectedIds(newId ? [newId] : []);
+          setActiveTool("select");
+        }
+      }
+      return;
+    }
+
+    if (marquee) {
+      const box = normalizeRect(
+        marquee.startX,
+        marquee.startY,
+        marquee.currentX,
+        marquee.currentY
+      );
+      setMarquee(null);
+
+      if (box.w < 4 && box.h < 4) {
+        if (!e.evt.shiftKey) {
+          setSelectedIds([]);
+        }
+        return;
+      }
+
+      const hits = objects
+        .filter((obj) => rectsIntersect(box, getObjectBoundingBox(obj, objectsById)))
+        .map((obj) => obj.id);
+
+      if (e.evt.shiftKey) {
+        setSelectedIds(Array.from(new Set([...selectedIds, ...hits])));
+      } else {
+        setSelectedIds(hits);
+      }
     }
   };
+
+  const handleSelectObject = useCallback(
+    (obj: BoardObject, e: Konva.KonvaEventObject<MouseEvent>) => {
+      if (activeTool !== "select") return;
+      e.cancelBubble = true;
+
+      if (e.evt.shiftKey) {
+        const current = useCanvasStore.getState().selectedIds;
+        if (current.includes(obj.id)) {
+          setSelectedIds(current.filter((id) => id !== obj.id));
+        } else {
+          setSelectedIds([...current, obj.id]);
+        }
+      } else {
+        setSelectedIds([obj.id]);
+      }
+    },
+    [activeTool, setSelectedIds]
+  );
+
+  const handleShapeDragStart = useCallback(
+    (obj: BoardObject, e: Konva.KonvaEventObject<DragEvent>) => {
+      if (readOnly || activeTool !== "select") return;
+      e.cancelBubble = true;
+
+      const currentSelected = useCanvasStore.getState().selectedIds;
+      const movingIds = currentSelected.includes(obj.id)
+        ? currentSelected
+        : [obj.id];
+
+      if (!currentSelected.includes(obj.id)) {
+        setSelectedIds([obj.id]);
+      }
+
+      const initialPositions = new Map<string, { x: number; y: number }>();
+      for (const id of movingIds) {
+        const targetObj = objectsById.get(id);
+        if (!targetObj) continue;
+        // Skip linked connectors whose endpoints follow connected shapes
+        if (
+          targetObj.type === "connector" &&
+          typeof targetObj.fromId === "string" &&
+          typeof targetObj.toId === "string" &&
+          objectsById.has(targetObj.fromId) &&
+          objectsById.has(targetObj.toId)
+        ) {
+          continue;
+        }
+        initialPositions.set(id, { x: targetObj.x, y: targetObj.y });
+      }
+
+      dragSessionRef.current = {
+        active: true,
+        leaderId: obj.id,
+        leaderStartX: obj.x,
+        leaderStartY: obj.y,
+        initialPositions,
+      };
+    },
+    [activeTool, objectsById, readOnly, setSelectedIds]
+  );
+
+  const handleShapeDragMove = useCallback(
+    (obj: BoardObject, e: Konva.KonvaEventObject<DragEvent>) => {
+      const session = dragSessionRef.current;
+      if (!session || !session.active || session.leaderId !== obj.id) return;
+
+      const node = e.target;
+      const dx = node.x() - session.leaderStartX;
+      const dy = node.y() - session.leaderStartY;
+
+      for (const [id, startPos] of session.initialPositions.entries()) {
+        const nextPos = {
+          x: Math.round(startPos.x + dx),
+          y: Math.round(startPos.y + dy),
+        };
+        pendingDragPositionsRef.current.set(id, nextPos);
+
+        if (id !== obj.id) {
+          const siblingNode = groupNodesRef.current.get(id);
+          siblingNode?.position(nextPos);
+        }
+      }
+
+      if (dragThrottleTimerRef.current === null) {
+        dragThrottleTimerRef.current = window.setTimeout(() => {
+          dragThrottleTimerRef.current = null;
+          flushPendingDragPatches();
+        }, DRAG_SYNC_THROTTLE_MS);
+      }
+    },
+    [flushPendingDragPatches]
+  );
+
+  const handleShapeDragEnd = useCallback(
+    (obj: BoardObject, e: Konva.KonvaEventObject<DragEvent>) => {
+      const session = dragSessionRef.current;
+      dragSessionRef.current = null;
+
+      if (dragThrottleTimerRef.current !== null) {
+        window.clearTimeout(dragThrottleTimerRef.current);
+        dragThrottleTimerRef.current = null;
+      }
+
+      if (!doc || readOnly || !session || session.leaderId !== obj.id) return;
+
+      const node = e.target;
+      const dx = node.x() - session.leaderStartX;
+      const dy = node.y() - session.leaderStartY;
+      pendingDragPositionsRef.current.clear();
+
+      doc.transact(() => {
+        for (const [id, startPos] of session.initialPositions.entries()) {
+          patchBoardObjectInDoc(
+            doc,
+            id,
+            {
+              x: Math.round(startPos.x + dx),
+              y: Math.round(startPos.y + dy),
+            },
+            userId
+          );
+        }
+      }, LOCAL_ORIGIN);
+      stopCapturing();
+    },
+    [doc, readOnly, stopCapturing, userId]
+  );
+
+  const handleShapeDblClick = useCallback(
+    (obj: BoardObject, e: Konva.KonvaEventObject<MouseEvent>) => {
+      if (readOnly || obj.type === "connector") return;
+      e.cancelBubble = true;
+      setSelectedIds([obj.id]);
+      setEditingId(obj.id);
+    },
+    [readOnly, setSelectedIds]
+  );
+
+  const handleTransformCommit = useCallback(
+    (items: Array<{ id: string; x: number; y: number; w: number; h: number }>) => {
+      if (!doc || readOnly) return;
+      doc.transact(() => {
+        for (const item of items) {
+          patchBoardObjectInDoc(
+            doc,
+            item.id,
+            { x: item.x, y: item.y, w: item.w, h: item.h },
+            userId
+          );
+        }
+      }, LOCAL_ORIGIN);
+      stopCapturing();
+    },
+    [doc, readOnly, stopCapturing, userId]
+  );
+
+  const handleTextCommit = useCallback(
+    (id: string, nextText: string) => {
+      setEditingId(null);
+      if (!doc || readOnly) return;
+      const existing = objectsById.get(id);
+      if (!existing || existing.text === nextText) return;
+
+      doc.transact(() => {
+        patchBoardObjectInDoc(doc, id, { text: nextText }, userId);
+      }, LOCAL_ORIGIN);
+      stopCapturing();
+    },
+    [doc, objectsById, readOnly, stopCapturing, userId]
+  );
+
+  const handleColorChange = useCallback(
+    (color: string) => {
+      if (!doc || readOnly || selectedIds.length === 0) return;
+      setDefaultColor(color);
+      doc.transact(() => {
+        for (const id of selectedIds) {
+          patchBoardObjectInDoc(doc, id, { color }, userId);
+        }
+      }, LOCAL_ORIGIN);
+      stopCapturing();
+    },
+    [doc, readOnly, selectedIds, setDefaultColor, stopCapturing, userId]
+  );
+
+  const handleReorder = useCallback(
+    (direction: "front" | "back") => {
+      if (!doc || readOnly || selectedIds.length === 0) return;
+      doc.transact(() => {
+        for (const id of selectedIds) {
+          const obj = objectsById.get(id);
+          if (!obj) continue;
+          const tier = getLayerTier(obj.type);
+          const peers = objects.filter((o) => getLayerTier(o.type) === tier);
+          if (direction === "front") {
+            const maxZ = peers.reduce(
+              (acc, peer) => Math.max(acc, peer.zIndex ?? 0),
+              0
+            );
+            patchBoardObjectInDoc(doc, id, { zIndex: maxZ + 1 }, userId);
+          } else {
+            const minZ = peers.reduce(
+              (acc, peer) => Math.min(acc, peer.zIndex ?? 0),
+              0
+            );
+            patchBoardObjectInDoc(doc, id, { zIndex: minZ - 1 }, userId);
+          }
+        }
+      }, LOCAL_ORIGIN);
+      stopCapturing();
+    },
+    [doc, objects, objectsById, readOnly, selectedIds, stopCapturing, userId]
+  );
 
   const handleCreateObject = (type: BoardObjectType) => {
     if (!doc || readOnly) return;
@@ -296,9 +846,15 @@ export function BoardCanvas({
       defaultColor
     );
 
+    let createdId = "";
     doc.transact(() => {
-      createBoardObjectInDoc(doc, input, undefined, userId);
+      createdId = createBoardObjectInDoc(doc, input, undefined, userId);
     }, LOCAL_ORIGIN);
+    stopCapturing();
+    if (createdId) {
+      setSelectedIds([createdId]);
+      setActiveTool("select");
+    }
   };
 
   // Efficient infinite dot grid synced to stage transform via CSS (no Konva Line nodes)
@@ -339,6 +895,72 @@ export function BoardCanvas({
       : syncLabel === "Connecting"
         ? "border-amber-200 bg-amber-50 text-amber-700"
         : "border-rose-200 bg-rose-50 text-rose-700";
+
+  const shapeInteractive =
+    activeTool === "select" && !spacePressed && !isPanning;
+  const shapesDraggable = shapeInteractive && !readOnly;
+
+  // Compute connector preview arrow points (snapped to hovered shapes if any)
+  let connectorPreviewPoints: [number, number, number, number] | null = null;
+  if (connectorDraft) {
+    const fromObj = connectorDraft.fromId
+      ? objectsById.get(connectorDraft.fromId)
+      : undefined;
+    const toObj = connectorDraft.hoverToId
+      ? objectsById.get(connectorDraft.hoverToId)
+      : undefined;
+
+    if (fromObj && toObj) {
+      const toCenter = { x: toObj.x + toObj.w / 2, y: toObj.y + toObj.h / 2 };
+      const fromCenter = {
+        x: fromObj.x + fromObj.w / 2,
+        y: fromObj.y + fromObj.h / 2,
+      };
+      const start = getBoundaryPoint(fromObj, toCenter.x, toCenter.y);
+      const end = getBoundaryPoint(toObj, fromCenter.x, fromCenter.y);
+      connectorPreviewPoints = [start.x, start.y, end.x, end.y];
+    } else if (fromObj) {
+      const start = getBoundaryPoint(
+        fromObj,
+        connectorDraft.currentX,
+        connectorDraft.currentY
+      );
+      connectorPreviewPoints = [
+        start.x,
+        start.y,
+        connectorDraft.currentX,
+        connectorDraft.currentY,
+      ];
+    } else if (toObj) {
+      const end = getBoundaryPoint(
+        toObj,
+        connectorDraft.startX,
+        connectorDraft.startY
+      );
+      connectorPreviewPoints = [
+        connectorDraft.startX,
+        connectorDraft.startY,
+        end.x,
+        end.y,
+      ];
+    } else {
+      connectorPreviewPoints = [
+        connectorDraft.startX,
+        connectorDraft.startY,
+        connectorDraft.currentX,
+        connectorDraft.currentY,
+      ];
+    }
+  }
+
+  const marqueeBox = marquee
+    ? normalizeRect(
+        marquee.startX,
+        marquee.startY,
+        marquee.currentX,
+        marquee.currentY
+      )
+    : null;
 
   return (
     <div
@@ -390,6 +1012,32 @@ export function BoardCanvas({
             <span className={`h-1.5 w-1.5 rounded-full ${syncDotClass}`} />
             {syncLabel}
           </span>
+
+          {!readOnly && (
+            <>
+              <div className="h-5 w-px bg-slate-200" />
+              <div className="flex items-center gap-0.5">
+                <button
+                  type="button"
+                  title="Undo (Ctrl+Z)"
+                  disabled={!canUndo}
+                  onClick={undo}
+                  className="rounded-lg p-1.5 text-slate-600 transition hover:bg-slate-100 hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-35"
+                >
+                  <Undo2 className="h-4 w-4" />
+                </button>
+                <button
+                  type="button"
+                  title="Redo (Ctrl+Shift+Z / Ctrl+Y)"
+                  disabled={!canRedo}
+                  onClick={redo}
+                  className="rounded-lg p-1.5 text-slate-600 transition hover:bg-slate-100 hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-35"
+                >
+                  <Redo2 className="h-4 w-4" />
+                </button>
+              </div>
+            </>
+          )}
         </div>
 
         <div className="pointer-events-auto flex items-center gap-1 rounded-xl border border-slate-200 bg-white/95 px-2 py-1.5 shadow-sm backdrop-blur">
@@ -432,13 +1080,40 @@ export function BoardCanvas({
         </div>
       </header>
 
-      {/* Bottom floating toolbar */}
-      <div className="pointer-events-none fixed inset-x-0 bottom-5 z-10 flex justify-center">
+      {/* Bottom floating controls */}
+      <div className="pointer-events-none fixed inset-x-0 bottom-5 z-10 flex flex-col items-center gap-2">
+        {!readOnly && activeTool === "connector" && (
+          <div className="rounded-full border border-indigo-200 bg-indigo-50 px-3 py-1 text-xs font-medium text-indigo-700 shadow-sm">
+            Drag from a shape or point to create a connector · Esc to cancel
+          </div>
+        )}
+
+        {!readOnly && selectedIds.length > 0 && editingId === null && (
+          <PropertiesBar
+            selectedCount={selectedIds.length}
+            activeColor={firstSelectedColor}
+            onColorChange={handleColorChange}
+            onBringToFront={() => handleReorder("front")}
+            onSendToBack={() => handleReorder("back")}
+            onDelete={handleDeleteSelected}
+          />
+        )}
+
         <CanvasToolbar
           readOnly={readOnly}
           onCreateObject={handleCreateObject}
         />
       </div>
+
+      {/* Inline HTML textarea overlay for text editing */}
+      {editingObject && !readOnly && (
+        <TextEditorOverlay
+          obj={editingObject}
+          viewport={viewport}
+          onCommit={handleTextCommit}
+          onCancel={() => setEditingId(null)}
+        />
+      )}
 
       {size.width > 0 && size.height > 0 && (
         <Stage
@@ -460,8 +1135,59 @@ export function BoardCanvas({
                 key={obj.id}
                 obj={obj}
                 objectsById={objectsById}
+                isSelected={selectedSet.has(obj.id)}
+                isEditing={editingId === obj.id}
+                draggable={shapesDraggable}
+                interactive={shapeInteractive}
+                onSelect={(e) => handleSelectObject(obj, e)}
+                onDragStart={(e) => handleShapeDragStart(obj, e)}
+                onDragMove={(e) => handleShapeDragMove(obj, e)}
+                onDragEnd={(e) => handleShapeDragEnd(obj, e)}
+                onDblClick={(e) => handleShapeDblClick(obj, e)}
+                registerGroupNode={registerGroupNode}
+                registerTransformNode={registerTransformNode}
               />
             ))}
+
+            <SelectionTransformer
+              selectedIds={selectedIds}
+              objectsById={objectsById}
+              transformNodesRef={transformNodesRef}
+              enabled={
+                !readOnly && activeTool === "select" && editingId === null
+              }
+              onTransformCommit={handleTransformCommit}
+            />
+          </Layer>
+
+          {/* Non-listening overlay layer for marquee box & connector preview */}
+          <Layer listening={false}>
+            {marqueeBox && (
+              <Rect
+                x={marqueeBox.x}
+                y={marqueeBox.y}
+                width={marqueeBox.w}
+                height={marqueeBox.h}
+                fill="rgba(79, 70, 229, 0.08)"
+                stroke="#4f46e5"
+                strokeWidth={1 / viewport.scale}
+                dash={[4 / viewport.scale, 3 / viewport.scale]}
+              />
+            )}
+
+            {connectorPreviewPoints && (
+              <Arrow
+                points={connectorPreviewPoints}
+                stroke="#4f46e5"
+                fill="#4f46e5"
+                strokeWidth={2}
+                dash={[6, 4]}
+                pointerLength={10}
+                pointerWidth={8}
+                lineCap="round"
+                lineJoin="round"
+              />
+            )}
           </Layer>
         </Stage>
       )}

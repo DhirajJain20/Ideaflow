@@ -6,6 +6,7 @@ import { authRouter } from "./routes/auth.js";
 import { boardsRouter, shareRouter } from "./routes/boards.js";
 import { evalRouter } from "./routes/eval.js";
 import { objectsRouter } from "./routes/objects.js";
+import { snapshotsRouter } from "./routes/snapshots.js";
 import { workspacesRouter } from "./routes/workspaces.js";
 
 export function createApp() {
@@ -31,6 +32,7 @@ export function createApp() {
   app.use("/api/eval", evalRouter);
   app.use("/api/workspaces", workspacesRouter);
   app.use("/api/boards", objectsRouter);
+  app.use("/api/boards", snapshotsRouter);
   app.use("/api/boards", boardsRouter);
   app.use("/api/share", shareRouter);
 

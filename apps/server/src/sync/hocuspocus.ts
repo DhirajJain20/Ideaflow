@@ -13,6 +13,7 @@ import { prisma } from "../db.js";
 import { env } from "../env.js";
 import { uuidSchema } from "../lib/http.js";
 import { getUserBoardRole } from "../middleware/rbac.js";
+import { compactBoardIfNeeded, loadBoardStateIntoDoc } from "./persistence.js";
 
 export interface HocuspocusAuthContext {
   user: {
@@ -156,6 +157,13 @@ export async function persistDocumentDiff(
     wrote = true;
   });
 
+  if (wrote) {
+    // Run snapshot compaction safely in the background (per-board lock inside).
+    void compactBoardIfNeeded(documentName).catch((err) => {
+      console.error("[mirro/server] Background compaction failed:", err);
+    });
+  }
+
   return wrote;
 }
 
@@ -199,34 +207,10 @@ export async function handleLoadDocument(
     return;
   }
 
-  const snapshot = await prisma.boardSnapshot.findFirst({
-    where: { boardId: documentName },
-    orderBy: [{ createdAt: "desc" }],
-    select: {
-      state: true,
-      lastUpdateId: true,
-    },
-  });
+  await loadBoardStateIntoDoc(documentName, document);
 
-  let lastUpdateId = 0n;
-  if (snapshot) {
-    Y.applyUpdate(document, new Uint8Array(snapshot.state));
-    lastUpdateId = snapshot.lastUpdateId;
-  }
-
-  const updates = await prisma.boardUpdate.findMany({
-    where: {
-      boardId: documentName,
-      id: { gt: lastUpdateId },
-    },
-    orderBy: { id: "asc" },
-    select: { update: true },
-  });
-
-  for (const row of updates) {
-    Y.applyUpdate(document, new Uint8Array(row.update));
-  }
-
+  // Baseline seeded strictly AFTER applying snapshot + incremental updates so
+  // initial document load never writes a duplicate BoardUpdate row.
   persistedDocs.set(documentName, captureDocState(document));
 }
 

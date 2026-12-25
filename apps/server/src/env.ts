@@ -36,12 +36,22 @@ function parsePort(name: string, fallback: number): number {
   return value;
 }
 
+function parsePositiveInt(name: string, fallback: number): number {
+  const raw = process.env[name];
+  const value = raw !== undefined && raw !== "" ? Number(raw) : fallback;
+  if (!Number.isInteger(value) || value <= 0) {
+    throw new Error(`Invalid ${name} value: ${String(raw)}`);
+  }
+  return value;
+}
+
 export const env = {
   NODE_ENV: nodeEnv,
   IS_PRODUCTION: isProduction,
   JWT_SECRET: jwtSecret,
   API_PORT: parsePort("API_PORT", 4000),
   WS_PORT: parsePort("WS_PORT", 4001),
+  COMPACTION_THRESHOLD: parsePositiveInt("COMPACTION_THRESHOLD", 50),
   ENABLE_EVAL_HOOKS: process.env.ENABLE_EVAL_HOOKS === "true",
   CLIENT_ORIGIN: process.env.CLIENT_ORIGIN ?? "http://localhost:5173",
 } as const;

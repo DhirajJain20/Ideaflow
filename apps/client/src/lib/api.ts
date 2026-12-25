@@ -1,4 +1,4 @@
-import type { Role } from "@mirro/shared";
+import type { BoardObject, Role } from "@mirro/shared";
 import { useAuthStore } from "../store/authStore";
 
 const API_BASE_URL = (
@@ -50,6 +50,38 @@ export interface ShareLinkResponse {
   role: Exclude<Role, "owner">;
   expiresAt: string | null;
   createdAt: string;
+}
+
+export interface SnapshotSummary {
+  id: string;
+  label: string | null;
+  createdAt: string;
+  lastUpdateId: string;
+  sizeBytes: number;
+  objectCount: number;
+  createdBy: {
+    id: string;
+    name: string;
+  } | null;
+}
+
+export interface SnapshotsListResponse {
+  snapshots: SnapshotSummary[];
+  pendingUpdatesCount: number;
+  compactionThreshold: number;
+}
+
+export interface SnapshotPreviewResponse {
+  id: string;
+  label: string | null;
+  createdAt: string;
+  objectCount: number;
+  objects: BoardObject[];
+}
+
+export interface RestoreSnapshotResponse {
+  restoredFromId: string;
+  objectCount: number;
 }
 
 async function request<T>(
@@ -168,6 +200,35 @@ export const api = {
   joinShareLink(token: string) {
     return request<{ boardId: string; role: Role }>(
       `/api/share/${encodeURIComponent(token)}/join`,
+      { method: "POST" }
+    );
+  },
+
+  listSnapshots(boardId: string) {
+    return request<SnapshotsListResponse>(
+      `/api/boards/${encodeURIComponent(boardId)}/snapshots`
+    );
+  },
+
+  createSnapshot(boardId: string, label?: string) {
+    return request<{ snapshot: SnapshotSummary }>(
+      `/api/boards/${encodeURIComponent(boardId)}/snapshots`,
+      {
+        method: "POST",
+        body: label && label.trim() ? { label: label.trim() } : {},
+      }
+    );
+  },
+
+  previewSnapshot(boardId: string, snapshotId: string) {
+    return request<SnapshotPreviewResponse>(
+      `/api/boards/${encodeURIComponent(boardId)}/snapshots/${encodeURIComponent(snapshotId)}/preview`
+    );
+  },
+
+  restoreSnapshot(boardId: string, snapshotId: string) {
+    return request<RestoreSnapshotResponse>(
+      `/api/boards/${encodeURIComponent(boardId)}/snapshots/${encodeURIComponent(snapshotId)}/restore`,
       { method: "POST" }
     );
   },

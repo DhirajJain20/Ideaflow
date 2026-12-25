@@ -4,6 +4,7 @@ import { Arrow, Layer, Rect, Stage } from "react-konva";
 import type Konva from "konva";
 import {
   ArrowLeft,
+  Clock,
   Lock,
   Minus,
   Plus,
@@ -33,6 +34,7 @@ import {
 import { LOCAL_ORIGIN } from "../lib/yjs";
 import { useCanvasStore } from "../store/canvasStore";
 import { CanvasToolbar } from "./CanvasToolbar";
+import { HistorySidebar } from "./HistorySidebar";
 import { LiveCursorsOverlay } from "./LiveCursorsOverlay";
 import { OfflineBanner, PresenceBar } from "./PresenceBar";
 import { PropertiesBar } from "./PropertiesBar";
@@ -205,6 +207,28 @@ export function BoardCanvas({
   const [connectorDraft, setConnectorDraft] = useState<ConnectorDraft | null>(
     null
   );
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+
+  const showToast = useCallback((message: string) => {
+    setToastMessage(message);
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => {
+      toastTimerRef.current = null;
+      setToastMessage(null);
+    }, 3500);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+    };
+  }, []);
 
   const viewport = useCanvasStore((s) => s.viewport);
   const activeTool = useCanvasStore((s) => s.activeTool);
@@ -1063,6 +1087,20 @@ export function BoardCanvas({
         <div className="pointer-events-auto flex items-center gap-2">
           <PresenceBar onlineUsers={onlineUsers} />
 
+          <button
+            type="button"
+            title="Version History"
+            onClick={() => setHistoryOpen((prev) => !prev)}
+            className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-medium shadow-sm backdrop-blur transition ${
+              historyOpen
+                ? "border-indigo-300 bg-indigo-50 text-indigo-700"
+                : "border-slate-200 bg-white/95 text-slate-700 hover:bg-slate-50"
+            }`}
+          >
+            <Clock className="h-4 w-4" />
+            History
+          </button>
+
           <div className="flex items-center gap-1 rounded-xl border border-slate-200 bg-white/95 px-2 py-1.5 shadow-sm backdrop-blur">
           <button
             type="button"
@@ -1110,6 +1148,24 @@ export function BoardCanvas({
           <OfflineBanner />
         </div>
       )}
+
+      {/* Toast notice */}
+      {toastMessage && (
+        <div className="pointer-events-none fixed inset-x-0 top-16 z-40 flex justify-center px-3">
+          <div className="rounded-full border border-emerald-200 bg-emerald-50/95 px-4 py-1.5 text-xs font-medium text-emerald-800 shadow-md backdrop-blur">
+            {toastMessage}
+          </div>
+        </div>
+      )}
+
+      {/* Version history drawer */}
+      <HistorySidebar
+        boardId={boardId}
+        role={role}
+        open={historyOpen}
+        onClose={() => setHistoryOpen(false)}
+        onNotify={showToast}
+      />
 
       {/* Bottom floating controls */}
       <div className="pointer-events-none fixed inset-x-0 bottom-5 z-10 flex flex-col items-center gap-2">

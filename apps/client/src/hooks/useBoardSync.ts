@@ -16,6 +16,7 @@ export interface UseBoardSyncResult {
   isOnline: boolean;
   isSynced: boolean;
   isIndexedDbSynced: boolean;
+  loadTimeMs: number | null;
   authError: string | null;
 }
 
@@ -37,6 +38,7 @@ export function useBoardSync(
   );
   const [isSynced, setIsSynced] = useState(false);
   const [isIndexedDbSynced, setIsIndexedDbSynced] = useState(false);
+  const [loadTimeMs, setLoadTimeMs] = useState<number | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -58,18 +60,38 @@ export function useBoardSync(
       setObjects([]);
       setIsSynced(false);
       setIsIndexedDbSynced(false);
+      setLoadTimeMs(null);
       setStatus("disconnected" as WebSocketStatus);
       setAuthError(null);
       return;
     }
 
     let active = true;
+    let initialLoadRecorded = false;
+    const startedAt = performance.now();
+
     setAuthError(null);
     setIsSynced(false);
     setIsIndexedDbSynced(false);
+    setLoadTimeMs(null);
     setStatus(
       (navigator.onLine ? "connecting" : "disconnected") as WebSocketStatus
     );
+
+    // Batch burst CRDT updates (and hydration) into a single rAF render
+    let rafId: number | null = null;
+    let connRef: ReturnType<typeof createBoardYjsConnection> | null = null;
+
+    const flushObjects = () => {
+      rafId = null;
+      if (!active || !connRef) return;
+      setObjects(listBoardObjects(connRef.doc));
+    };
+
+    const scheduleFlush = () => {
+      if (rafId !== null) return;
+      rafId = window.requestAnimationFrame(flushObjects);
+    };
 
     const conn = createBoardYjsConnection({
       boardId,
@@ -79,7 +101,19 @@ export function useBoardSync(
           if (active) setStatus(nextStatus);
         },
         onSynced: (state) => {
-          if (active) setIsSynced(state);
+          if (!active) return;
+          setIsSynced(state);
+          if (state && !initialLoadRecorded) {
+            initialLoadRecorded = true;
+            // Flush synced objects cleanly on next animation frame and capture timing
+            if (rafId !== null) {
+              window.cancelAnimationFrame(rafId);
+              rafId = null;
+            }
+            const nextObjects = listBoardObjects(conn.doc);
+            setObjects(nextObjects);
+            setLoadTimeMs(Math.round(performance.now() - startedAt));
+          }
         },
         onAuthenticationFailed: (reason) => {
           if (!active) return;
@@ -88,36 +122,26 @@ export function useBoardSync(
         },
       },
     });
-
+    connRef = conn;
     setConnection(conn);
-
-    // Batch burst CRDT updates (e.g. 20+ concurrent writes) into one render per frame
-    let rafId: number | null = null;
-    const flushObjects = () => {
-      rafId = null;
-      if (active) {
-        setObjects(listBoardObjects(conn.doc));
-      }
-    };
-
-    const scheduleFlush = () => {
-      if (rafId !== null) return;
-      rafId = window.requestAnimationFrame(flushObjects);
-    };
 
     const handleDeepChange = () => {
       scheduleFlush();
     };
 
     conn.objectsMap.observeDeep(handleDeepChange);
-    // Initial snapshot read
-    setObjects(listBoardObjects(conn.doc));
 
-    // Hydrate cached offline objects immediately once IndexedDB finishes loading
+    // Hydrate cached offline objects via the same batched rAF scheduler
     void conn.persistence.whenSynced.then(() => {
       if (!active) return;
       setIsIndexedDbSynced(true);
-      setObjects(listBoardObjects(conn.doc));
+      if (conn.objectsMap.size > 0) {
+        scheduleFlush();
+      }
+      if (!navigator.onLine && !initialLoadRecorded) {
+        initialLoadRecorded = true;
+        setLoadTimeMs(Math.round(performance.now() - startedAt));
+      }
     });
 
     return () => {
@@ -151,6 +175,7 @@ export function useBoardSync(
     isOnline,
     isSynced,
     isIndexedDbSynced,
+    loadTimeMs,
     authError,
   };
 }

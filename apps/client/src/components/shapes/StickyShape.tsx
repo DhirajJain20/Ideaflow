@@ -1,15 +1,17 @@
+import { memo } from "react";
 import { Group, Rect, Text } from "react-konva";
 import type { ShapeInteractionProps } from "./types";
 
 const DEFAULT_STICKY_COLOR = "#FEF08A";
 const PADDING = 12;
 
-export function StickyShape({
+export const StickyShape = memo(function StickyShape({
   obj,
   isSelected,
   isEditing,
   draggable,
   interactive,
+  showShadow = true,
   onSelect,
   onDragStart,
   onDragMove,
@@ -37,21 +39,24 @@ export function StickyShape({
       draggable={draggable}
       listening={interactive}
       attrs={{ "data-object-id": obj.id }}
-      onClick={onSelect}
-      onDragStart={onDragStart}
-      onDragMove={onDragMove}
-      onDragEnd={onDragEnd}
-      onDblClick={onDblClick}
+      onClick={(e) => onSelect(obj, e)}
+      onDragStart={(e) => onDragStart(obj, e)}
+      onDragMove={(e) => onDragMove(obj, e)}
+      onDragEnd={(e) => onDragEnd(obj, e)}
+      onDblClick={(e) => onDblClick(obj, e)}
     >
       <Rect
         width={width}
         height={height}
         fill={fill}
         cornerRadius={8}
+        shadowEnabled={showShadow}
         shadowColor="rgba(15, 23, 42, 0.14)"
         shadowBlur={10}
         shadowOffsetX={0}
         shadowOffsetY={4}
+        shadowForStrokeEnabled={false}
+        perfectDrawEnabled={false}
         stroke={isSelected ? "#4f46e5" : "rgba(15, 23, 42, 0.06)"}
         strokeWidth={isSelected ? 2 : 1}
       />
@@ -67,8 +72,11 @@ export function StickyShape({
           fill="#1e293b"
           wrap="word"
           ellipsis
+          perfectDrawEnabled={false}
+          shadowForStrokeEnabled={false}
+          listening={false}
         />
       )}
     </Group>
   );
-}
+});

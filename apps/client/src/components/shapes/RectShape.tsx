@@ -1,7 +1,8 @@
+import { memo } from "react";
 import { Group, Rect, Text } from "react-konva";
 import type { ShapeInteractionProps } from "./types";
 
-export function RectShape({
+export const RectShape = memo(function RectShape({
   obj,
   isSelected,
   isEditing,
@@ -32,11 +33,11 @@ export function RectShape({
       draggable={draggable}
       listening={interactive}
       attrs={{ "data-object-id": obj.id }}
-      onClick={onSelect}
-      onDragStart={onDragStart}
-      onDragMove={onDragMove}
-      onDragEnd={onDragEnd}
-      onDblClick={onDblClick}
+      onClick={(e) => onSelect(obj, e)}
+      onDragStart={(e) => onDragStart(obj, e)}
+      onDragMove={(e) => onDragMove(obj, e)}
+      onDragEnd={(e) => onDragEnd(obj, e)}
+      onDblClick={(e) => onDblClick(obj, e)}
     >
       <Rect
         width={width}
@@ -45,6 +46,8 @@ export function RectShape({
         stroke={isSelected ? "#4f46e5" : "#64748b"}
         strokeWidth={isSelected ? 2 : 1.5}
         cornerRadius={6}
+        perfectDrawEnabled={false}
+        shadowForStrokeEnabled={false}
       />
       {!isEditing && obj.text && (
         <Text
@@ -59,8 +62,11 @@ export function RectShape({
           verticalAlign="middle"
           wrap="word"
           ellipsis
+          perfectDrawEnabled={false}
+          shadowForStrokeEnabled={false}
+          listening={false}
         />
       )}
     </Group>
   );
-}
+});

@@ -7,11 +7,14 @@ export interface ShapeInteractionProps {
   isEditing: boolean;
   draggable: boolean;
   interactive: boolean;
-  onSelect: (e: Konva.KonvaEventObject<MouseEvent>) => void;
-  onDragStart: (e: Konva.KonvaEventObject<DragEvent>) => void;
-  onDragMove: (e: Konva.KonvaEventObject<DragEvent>) => void;
-  onDragEnd: (e: Konva.KonvaEventObject<DragEvent>) => void;
-  onDblClick: (e: Konva.KonvaEventObject<MouseEvent>) => void;
+  showShadow?: boolean;
+  fromObj?: BoardObject;
+  toObj?: BoardObject;
+  onSelect: (obj: BoardObject, e: Konva.KonvaEventObject<MouseEvent>) => void;
+  onDragStart: (obj: BoardObject, e: Konva.KonvaEventObject<DragEvent>) => void;
+  onDragMove: (obj: BoardObject, e: Konva.KonvaEventObject<DragEvent>) => void;
+  onDragEnd: (obj: BoardObject, e: Konva.KonvaEventObject<DragEvent>) => void;
+  onDblClick: (obj: BoardObject, e: Konva.KonvaEventObject<MouseEvent>) => void;
   registerGroupNode: (id: string, node: Konva.Node | null) => void;
   registerTransformNode: (id: string, node: Konva.Node | null) => void;
 }

@@ -1,15 +1,12 @@
+import { memo } from "react";
 import { Arrow, Group } from "react-konva";
-import type { BoardObject } from "@mirro/shared";
-import { resolveConnectorPoints } from "../../lib/geometry";
+import { getBoundaryPoint } from "../../lib/geometry";
 import type { ShapeInteractionProps } from "./types";
 
-interface ConnectorShapeProps extends ShapeInteractionProps {
-  objectsById: ReadonlyMap<string, BoardObject>;
-}
-
-export function ConnectorShape({
+export const ConnectorShape = memo(function ConnectorShape({
   obj,
-  objectsById,
+  fromObj,
+  toObj,
   isSelected,
   draggable,
   interactive,
@@ -18,24 +15,24 @@ export function ConnectorShape({
   onDragMove,
   onDragEnd,
   registerGroupNode,
-}: ConnectorShapeProps) {
+}: ShapeInteractionProps) {
   const baseStroke =
     typeof obj.color === "string" && obj.color ? obj.color : "#475569";
   const stroke = isSelected ? "#4f46e5" : baseStroke;
 
-  const isLinked =
-    typeof obj.fromId === "string" &&
-    typeof obj.toId === "string" &&
-    objectsById.has(obj.fromId) &&
-    objectsById.has(obj.toId);
+  if (fromObj && toObj) {
+    const toCenter = { x: toObj.x + toObj.w / 2, y: toObj.y + toObj.h / 2 };
+    const fromCenter = {
+      x: fromObj.x + fromObj.w / 2,
+      y: fromObj.y + fromObj.h / 2,
+    };
+    const start = getBoundaryPoint(fromObj, toCenter.x, toCenter.y);
+    const end = getBoundaryPoint(toObj, fromCenter.x, fromCenter.y);
 
-  const [x1, y1, x2, y2] = resolveConnectorPoints(obj, objectsById);
-
-  if (isLinked) {
     return (
       <Arrow
         ref={(node) => registerGroupNode(obj.id, node)}
-        points={[x1, y1, x2, y2]}
+        points={[start.x, start.y, end.x, end.y]}
         stroke={stroke}
         fill={stroke}
         strokeWidth={isSelected ? 3 : 2}
@@ -44,8 +41,10 @@ export function ConnectorShape({
         pointerWidth={8}
         lineCap="round"
         lineJoin="round"
+        perfectDrawEnabled={false}
+        shadowForStrokeEnabled={false}
         listening={interactive}
-        onClick={onSelect}
+        onClick={(e) => onSelect(obj, e)}
       />
     );
   }
@@ -57,10 +56,10 @@ export function ConnectorShape({
       y={obj.y}
       draggable={draggable}
       listening={interactive}
-      onClick={onSelect}
-      onDragStart={onDragStart}
-      onDragMove={onDragMove}
-      onDragEnd={onDragEnd}
+      onClick={(e) => onSelect(obj, e)}
+      onDragStart={(e) => onDragStart(obj, e)}
+      onDragMove={(e) => onDragMove(obj, e)}
+      onDragEnd={(e) => onDragEnd(obj, e)}
     >
       <Arrow
         points={[0, 0, obj.w, obj.h]}
@@ -72,7 +71,9 @@ export function ConnectorShape({
         pointerWidth={8}
         lineCap="round"
         lineJoin="round"
+        perfectDrawEnabled={false}
+        shadowForStrokeEnabled={false}
       />
     </Group>
   );
-}
+});

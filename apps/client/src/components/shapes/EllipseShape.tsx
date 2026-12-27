@@ -1,7 +1,8 @@
+import { memo } from "react";
 import { Ellipse, Group, Text } from "react-konva";
 import type { ShapeInteractionProps } from "./types";
 
-export function EllipseShape({
+export const EllipseShape = memo(function EllipseShape({
   obj,
   isSelected,
   isEditing,
@@ -34,11 +35,11 @@ export function EllipseShape({
       draggable={draggable}
       listening={interactive}
       attrs={{ "data-object-id": obj.id }}
-      onClick={onSelect}
-      onDragStart={onDragStart}
-      onDragMove={onDragMove}
-      onDragEnd={onDragEnd}
-      onDblClick={onDblClick}
+      onClick={(e) => onSelect(obj, e)}
+      onDragStart={(e) => onDragStart(obj, e)}
+      onDragMove={(e) => onDragMove(obj, e)}
+      onDragEnd={(e) => onDragEnd(obj, e)}
+      onDblClick={(e) => onDblClick(obj, e)}
     >
       {/* Centered inside top-left (x, y, w, h) Group to match REST schema with zero drift */}
       <Ellipse
@@ -49,6 +50,8 @@ export function EllipseShape({
         fill={fill}
         stroke={isSelected ? "#4f46e5" : "#0284c7"}
         strokeWidth={isSelected ? 2 : 1.5}
+        perfectDrawEnabled={false}
+        shadowForStrokeEnabled={false}
       />
       {!isEditing && obj.text && (
         <Text
@@ -63,8 +66,11 @@ export function EllipseShape({
           verticalAlign="middle"
           wrap="word"
           ellipsis
+          perfectDrawEnabled={false}
+          shadowForStrokeEnabled={false}
+          listening={false}
         />
       )}
     </Group>
   );
-}
+});

@@ -1,4 +1,4 @@
-import type { BoardObject } from "@mirro/shared";
+import { memo } from "react";
 import { ConnectorShape } from "./ConnectorShape";
 import { EllipseShape } from "./EllipseShape";
 import { FrameShape } from "./FrameShape";
@@ -7,11 +7,9 @@ import { StickyShape } from "./StickyShape";
 import { TextShape } from "./TextShape";
 import type { ShapeInteractionProps } from "./types";
 
-interface BoardObjectRendererProps extends ShapeInteractionProps {
-  objectsById: ReadonlyMap<string, BoardObject>;
-}
-
-export function BoardObjectRenderer(props: BoardObjectRendererProps) {
+export const BoardObjectRenderer = memo(function BoardObjectRenderer(
+  props: ShapeInteractionProps
+) {
   switch (props.obj.type) {
     case "frame":
       return <FrameShape {...props} />;
@@ -26,4 +24,4 @@ export function BoardObjectRenderer(props: BoardObjectRendererProps) {
     case "text":
       return <TextShape {...props} />;
   }
-}
+});

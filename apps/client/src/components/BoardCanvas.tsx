@@ -6,6 +6,7 @@ import {
   ArrowLeft,
   Clock,
   Lock,
+  Maximize2,
   Minus,
   Plus,
   Redo2,
@@ -32,7 +33,11 @@ import {
   rectsIntersect,
 } from "../lib/geometry";
 import { LOCAL_ORIGIN } from "../lib/yjs";
-import { useCanvasStore } from "../store/canvasStore";
+import { clampScale, useCanvasStore } from "../store/canvasStore";
+import {
+  filterVisibleObjects,
+  getVisibleWorldBounds,
+} from "../utils/viewport";
 import { CanvasToolbar } from "./CanvasToolbar";
 import { HistorySidebar } from "./HistorySidebar";
 import { LiveCursorsOverlay } from "./LiveCursorsOverlay";
@@ -209,7 +214,34 @@ export function BoardCanvas({
   );
   const [historyOpen, setHistoryOpen] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [showFps, setShowFps] = useState(true);
+  const [fps, setFps] = useState<number | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (!showFps) {
+      setFps(null);
+      return;
+    }
+
+    let frameId = 0;
+    let frames = 0;
+    let lastTime = performance.now();
+
+    const tick = (now: number) => {
+      frames += 1;
+      const elapsed = now - lastTime;
+      if (elapsed >= 500) {
+        setFps(Math.round((frames * 1000) / elapsed));
+        frames = 0;
+        lastTime = now;
+      }
+      frameId = window.requestAnimationFrame(tick);
+    };
+
+    frameId = window.requestAnimationFrame(tick);
+    return () => window.cancelAnimationFrame(frameId);
+  }, [showFps]);
 
   const showToast = useCallback((message: string) => {
     setToastMessage(message);
@@ -241,8 +273,9 @@ export function BoardCanvas({
   const setActiveTool = useCanvasStore((s) => s.setActiveTool);
   const setSelectedIds = useCanvasStore((s) => s.setSelectedIds);
   const setDefaultColor = useCanvasStore((s) => s.setDefaultColor);
+  const setViewport = useCanvasStore((s) => s.setViewport);
 
-  const { doc, provider, objectsMap, objects, syncStatus, authError } =
+  const { doc, provider, objectsMap, objects, syncStatus, loadTimeMs, authError } =
     useBoardSync(boardId, token);
   const { undo, redo, stopCapturing, canUndo, canRedo } =
     useUndoManager(objectsMap);
@@ -258,11 +291,6 @@ export function BoardCanvas({
     localPresenceUser
   );
 
-  const sortedObjects = useMemo(
-    () => sortObjectsForRender(objects),
-    [objects]
-  );
-
   const objectsById = useMemo(() => {
     const map = new Map<string, BoardObject>();
     for (const obj of objects) {
@@ -270,6 +298,58 @@ export function BoardCanvas({
     }
     return map;
   }, [objects]);
+
+  // Viewport culling: only render objects inside expanded world bounds (+250px margin)
+  const visibleObjects = useMemo(() => {
+    if (size.width <= 0 || size.height <= 0) return [];
+    const bounds = getVisibleWorldBounds(viewport, size, 250);
+    return filterVisibleObjects(objects, bounds, selectedIds, objectsById);
+  }, [objects, objectsById, selectedIds, size, viewport]);
+
+  const sortedVisibleObjects = useMemo(
+    () => sortObjectsForRender(visibleObjects),
+    [visibleObjects]
+  );
+
+  // Disable sticky drop shadows when zoomed out or rendering many shapes
+  const showStickyShadows =
+    viewport.scale >= 0.45 && visibleObjects.length <= 250;
+
+  const handleFitAll = useCallback(() => {
+    if (size.width <= 0 || size.height <= 0) return;
+    if (objects.length === 0) {
+      resetViewport();
+      return;
+    }
+
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+
+    for (const obj of objects) {
+      const box = getObjectBoundingBox(obj, objectsById);
+      if (box.x < minX) minX = box.x;
+      if (box.y < minY) minY = box.y;
+      if (box.x + box.w > maxX) maxX = box.x + box.w;
+      if (box.y + box.h > maxY) maxY = box.y + box.h;
+    }
+
+    const contentW = Math.max(1, maxX - minX);
+    const contentH = Math.max(1, maxY - minY);
+    const padding = 64;
+    const availW = Math.max(100, size.width - padding * 2);
+    const availH = Math.max(100, size.height - padding * 2);
+    const nextScale = clampScale(Math.min(availW / contentW, availH / contentH));
+    const centerX = minX + contentW / 2;
+    const centerY = minY + contentH / 2;
+
+    setViewport({
+      scale: nextScale,
+      x: size.width / 2 - centerX * nextScale,
+      y: size.height / 2 - centerY * nextScale,
+    });
+  }, [objects, objectsById, resetViewport, setViewport, size.height, size.width]);
 
   const editingObject = editingId ? (objectsById.get(editingId) ?? null) : null;
 
@@ -1132,6 +1212,17 @@ export function BoardCanvas({
 
           <button
             type="button"
+            title="Fit all objects"
+            onClick={handleFitAll}
+            className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-slate-600 transition hover:bg-slate-100 hover:text-slate-900"
+          >
+            <Maximize2 className="h-3.5 w-3.5" />
+            Fit All
+          </button>
+
+          <button
+            type="button"
+            title="Reset view to 100%"
             onClick={resetViewport}
             className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-slate-600 transition hover:bg-slate-100 hover:text-slate-900"
           >
@@ -1217,24 +1308,36 @@ export function BoardCanvas({
           onMouseUp={handleMouseUp}
         >
           <Layer>
-            {sortedObjects.map((obj) => (
-              <BoardObjectRenderer
-                key={obj.id}
-                obj={obj}
-                objectsById={objectsById}
-                isSelected={selectedSet.has(obj.id)}
-                isEditing={editingId === obj.id}
-                draggable={shapesDraggable}
-                interactive={shapeInteractive}
-                onSelect={(e) => handleSelectObject(obj, e)}
-                onDragStart={(e) => handleShapeDragStart(obj, e)}
-                onDragMove={(e) => handleShapeDragMove(obj, e)}
-                onDragEnd={(e) => handleShapeDragEnd(obj, e)}
-                onDblClick={(e) => handleShapeDblClick(obj, e)}
-                registerGroupNode={registerGroupNode}
-                registerTransformNode={registerTransformNode}
-              />
-            ))}
+            {sortedVisibleObjects.map((obj) => {
+              const fromObj =
+                obj.type === "connector" && typeof obj.fromId === "string"
+                  ? objectsById.get(obj.fromId)
+                  : undefined;
+              const toObj =
+                obj.type === "connector" && typeof obj.toId === "string"
+                  ? objectsById.get(obj.toId)
+                  : undefined;
+              return (
+                <BoardObjectRenderer
+                  key={obj.id}
+                  obj={obj}
+                  fromObj={fromObj}
+                  toObj={toObj}
+                  isSelected={selectedSet.has(obj.id)}
+                  isEditing={editingId === obj.id}
+                  draggable={shapesDraggable}
+                  interactive={shapeInteractive}
+                  showShadow={showStickyShadows}
+                  onSelect={handleSelectObject}
+                  onDragStart={handleShapeDragStart}
+                  onDragMove={handleShapeDragMove}
+                  onDragEnd={handleShapeDragEnd}
+                  onDblClick={handleShapeDblClick}
+                  registerGroupNode={registerGroupNode}
+                  registerTransformNode={registerTransformNode}
+                />
+              );
+            })}
 
             <SelectionTransformer
               selectedIds={selectedIds}
@@ -1281,6 +1384,18 @@ export function BoardCanvas({
 
       {/* Live remote peer cursors projected from world coordinates */}
       <LiveCursorsOverlay peers={peers} viewport={viewport} />
+
+      {/* Unobtrusive bottom-right performance pill */}
+      <button
+        type="button"
+        title="Click to toggle FPS readout"
+        onClick={() => setShowFps((prev) => !prev)}
+        className="pointer-events-auto fixed bottom-3 right-3 z-10 rounded-full border border-slate-200 bg-white/90 px-3 py-1 text-[11px] font-medium tabular-nums text-slate-600 shadow-sm backdrop-blur transition hover:bg-white hover:text-slate-900"
+      >
+        Visible: {visibleObjects.length}/{objects.length} • Load:{" "}
+        {loadTimeMs !== null ? `${loadTimeMs}ms` : "—"}
+        {showFps && fps !== null ? ` • ${fps} FPS` : ""}
+      </button>
     </div>
   );
 }

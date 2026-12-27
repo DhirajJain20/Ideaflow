@@ -1,7 +1,8 @@
+import { memo } from "react";
 import { Group, Rect, Text } from "react-konva";
 import type { ShapeInteractionProps } from "./types";
 
-export function TextShape({
+export const TextShape = memo(function TextShape({
   obj,
   isSelected,
   isEditing,
@@ -32,11 +33,11 @@ export function TextShape({
       draggable={draggable}
       listening={interactive}
       attrs={{ "data-object-id": obj.id }}
-      onClick={onSelect}
-      onDragStart={onDragStart}
-      onDragMove={onDragMove}
-      onDragEnd={onDragEnd}
-      onDblClick={onDblClick}
+      onClick={(e) => onSelect(obj, e)}
+      onDragStart={(e) => onDragStart(obj, e)}
+      onDragMove={(e) => onDragMove(obj, e)}
+      onDragEnd={(e) => onDragEnd(obj, e)}
+      onDblClick={(e) => onDblClick(obj, e)}
     >
       {/* Hitbox ensures easy click/drag/resize even on sparse text */}
       <Rect
@@ -47,6 +48,8 @@ export function TextShape({
         strokeWidth={isSelected ? 1 : 0}
         dash={isSelected ? [4, 3] : undefined}
         cornerRadius={4}
+        perfectDrawEnabled={false}
+        shadowForStrokeEnabled={false}
       />
       {!isEditing && (
         <Text
@@ -57,8 +60,11 @@ export function TextShape({
           lineHeight={1.4}
           fill={fill}
           wrap="word"
+          perfectDrawEnabled={false}
+          shadowForStrokeEnabled={false}
+          listening={false}
         />
       )}
     </Group>
   );
-}
+});

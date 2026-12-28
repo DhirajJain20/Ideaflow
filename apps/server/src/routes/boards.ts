@@ -63,6 +63,42 @@ boardsRouter.get(
   })
 );
 
+boardsRouter.get(
+  "/:boardId/members",
+  requireBoardRole(["owner", "editor", "commenter", "viewer"]),
+  asyncHandler(async (req, res) => {
+    const boardId = req.params.boardId;
+    if (!boardId) {
+      res.status(404).json({ error: "Board not found" });
+      return;
+    }
+
+    const rows = await prisma.boardMember.findMany({
+      where: { boardId },
+      select: {
+        userId: true,
+        role: true,
+        user: {
+          select: {
+            name: true,
+            email: true,
+          },
+        },
+      },
+      orderBy: [{ role: "asc" }, { user: { name: "asc" } }],
+    });
+
+    const members = rows.map((row) => ({
+      userId: row.userId,
+      name: row.user.name,
+      email: row.user.email,
+      role: row.role,
+    }));
+
+    res.status(200).json({ members });
+  })
+);
+
 boardsRouter.post(
   "/:boardId/share-links",
   requireBoardRole(["owner"]),

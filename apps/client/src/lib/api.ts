@@ -84,6 +84,44 @@ export interface RestoreSnapshotResponse {
   objectCount: number;
 }
 
+export interface BoardMember {
+  userId: string;
+  name: string;
+  email: string;
+  role: Role;
+}
+
+export interface CommentAuthor {
+  id: string;
+  name: string;
+  email: string;
+}
+
+export interface CommentReply {
+  id: string;
+  boardId: string;
+  objectId: string | null;
+  parentId: string | null;
+  body: string;
+  resolved: boolean;
+  createdAt: string;
+  author: CommentAuthor;
+}
+
+export interface CommentThread extends CommentReply {
+  replies: CommentReply[];
+}
+
+export interface NotificationItem {
+  id: string;
+  boardId: string;
+  commentId: string | null;
+  objectId: string | null;
+  message: string;
+  read: boolean;
+  createdAt: string;
+}
+
 async function request<T>(
   path: string,
   options?: {
@@ -231,5 +269,60 @@ export const api = {
       `/api/boards/${encodeURIComponent(boardId)}/snapshots/${encodeURIComponent(snapshotId)}/restore`,
       { method: "POST" }
     );
+  },
+
+  listBoardMembers(boardId: string) {
+    return request<{ members: BoardMember[] }>(
+      `/api/boards/${encodeURIComponent(boardId)}/members`
+    );
+  },
+
+  listComments(boardId: string, objectId?: string) {
+    const query = objectId
+      ? `?objectId=${encodeURIComponent(objectId)}`
+      : "";
+    return request<{ comments: CommentThread[] }>(
+      `/api/boards/${encodeURIComponent(boardId)}/comments${query}`
+    );
+  },
+
+  createComment(
+    boardId: string,
+    input: { objectId?: string | null; parentId?: string | null; body: string }
+  ) {
+    return request<{ comment: CommentReply; mentionedUserIds: string[] }>(
+      `/api/boards/${encodeURIComponent(boardId)}/comments`,
+      { method: "POST", body: input }
+    );
+  },
+
+  updateCommentResolved(
+    boardId: string,
+    commentId: string,
+    resolved: boolean
+  ) {
+    return request<{ comment: CommentReply }>(
+      `/api/boards/${encodeURIComponent(boardId)}/comments/${encodeURIComponent(commentId)}`,
+      { method: "PATCH", body: { resolved } }
+    );
+  },
+
+  listNotifications() {
+    return request<{ notifications: NotificationItem[]; unreadCount: number }>(
+      "/api/notifications"
+    );
+  },
+
+  markNotificationRead(notificationId: string) {
+    return request<{ notification: NotificationItem }>(
+      `/api/notifications/${encodeURIComponent(notificationId)}/read`,
+      { method: "PATCH" }
+    );
+  },
+
+  markAllNotificationsRead() {
+    return request<{ updatedCount: number }>("/api/notifications/read-all", {
+      method: "POST",
+    });
   },
 };

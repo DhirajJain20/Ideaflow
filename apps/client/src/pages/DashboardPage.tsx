@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { LayoutGrid, LogOut, Plus } from "lucide-react";
+import { NotificationsBell } from "../components/NotificationsBell";
 import {
   ApiError,
   api,
@@ -151,7 +152,15 @@ export function DashboardPage() {
               Mirro
             </span>
           </div>
-          <div className="flex items-center gap-4">
+          <div className="flex items-center gap-3">
+            <NotificationsBell
+              onSelectNotification={(n) => {
+                const suffix = n.objectId
+                  ? `?objectId=${encodeURIComponent(n.objectId)}`
+                  : "";
+                navigate(`/board/${n.boardId}${suffix}`);
+              }}
+            />
             {user && (
               <span className="text-sm text-slate-600">{user.email}</span>
             )}

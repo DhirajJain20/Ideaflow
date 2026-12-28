@@ -95,6 +95,7 @@ export function BoardPage() {
   const [error, setError] = useState<string | null>(null);
 
   const queryToken = searchParams.get("token");
+  const focusObjectId = searchParams.get("objectId");
 
   useEffect(() => {
     if (!boardId) {
@@ -240,6 +241,7 @@ export function BoardPage() {
       userName={currentUserName}
       boardTitle={boardTitle}
       role={role}
+      initialFocusObjectId={focusObjectId}
     />
   );
 }

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { Arrow, Layer, Rect, Stage } from "react-konva";
 import type Konva from "konva";
 import {
@@ -7,6 +7,7 @@ import {
   Clock,
   Lock,
   Maximize2,
+  MessageSquare,
   Minus,
   Plus,
   Redo2,
@@ -25,6 +26,12 @@ import { useBoardSync } from "../hooks/useBoardSync";
 import { usePresence } from "../hooks/usePresence";
 import { useUndoManager } from "../hooks/useUndoManager";
 import {
+  api,
+  type BoardMember,
+  type CommentThread,
+  type NotificationItem,
+} from "../lib/api";
+import {
   getBoundaryPoint,
   getLayerTier,
   getObjectBoundingBox,
@@ -39,8 +46,11 @@ import {
   getVisibleWorldBounds,
 } from "../utils/viewport";
 import { CanvasToolbar } from "./CanvasToolbar";
+import { CommentBadgesOverlay } from "./CommentBadgesOverlay";
+import { CommentsDrawer, type CommentsTab } from "./CommentsDrawer";
 import { HistorySidebar } from "./HistorySidebar";
 import { LiveCursorsOverlay } from "./LiveCursorsOverlay";
+import { NotificationsBell } from "./NotificationsBell";
 import { OfflineBanner, PresenceBar } from "./PresenceBar";
 import { PropertiesBar } from "./PropertiesBar";
 import { SelectionTransformer } from "./SelectionTransformer";
@@ -65,6 +75,7 @@ interface BoardCanvasProps {
   userName?: string;
   boardTitle: string;
   role: Role;
+  initialFocusObjectId?: string | null;
 }
 
 interface MarqueeDraft {
@@ -188,7 +199,9 @@ export function BoardCanvas({
   userName,
   boardTitle,
   role,
+  initialFocusObjectId,
 }: BoardCanvasProps) {
+  const navigate = useNavigate();
   const containerRef = useRef<HTMLDivElement | null>(null);
   const stageRef = useRef<Konva.Stage | null>(null);
   const groupNodesRef = useRef<Map<string, Konva.Node>>(new Map());
@@ -213,10 +226,70 @@ export function BoardCanvas({
     null
   );
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [commentsOpen, setCommentsOpen] = useState(false);
+  const [commentsTab, setCommentsTab] = useState<CommentsTab>("all");
+  const [comments, setComments] = useState<CommentThread[]>([]);
+  const [members, setMembers] = useState<BoardMember[]>([]);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [showFps, setShowFps] = useState(true);
   const [fps, setFps] = useState<number | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const focusedObjectRef = useRef<string | null>(null);
+
+  const refreshComments = useCallback(async () => {
+    try {
+      const res = await api.listComments(boardId);
+      setComments(res.comments);
+    } catch {
+      // Ignore transient polling failures (e.g. offline mode)
+    }
+  }, [boardId]);
+
+  useEffect(() => {
+    let active = true;
+    void api
+      .listBoardMembers(boardId)
+      .then((res) => {
+        if (active) setMembers(res.members);
+      })
+      .catch(() => undefined);
+
+    void refreshComments();
+
+    const interval = window.setInterval(() => {
+      if (document.visibilityState === "visible") {
+        void refreshComments();
+      }
+    }, 5000);
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        void refreshComments();
+      }
+    };
+
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      active = false;
+      window.clearInterval(interval);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  }, [boardId, refreshComments]);
+
+  const unresolvedCountsByObjectId = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const thread of comments) {
+      if (thread.resolved || !thread.objectId) continue;
+      const prev = counts.get(thread.objectId) ?? 0;
+      counts.set(thread.objectId, prev + 1 + thread.replies.length);
+    }
+    return counts;
+  }, [comments]);
+
+  const totalUnresolvedCount = useMemo(
+    () => comments.filter((c) => !c.resolved).length,
+    [comments]
+  );
 
   useEffect(() => {
     if (!showFps) {
@@ -354,6 +427,81 @@ export function BoardCanvas({
   const editingObject = editingId ? (objectsById.get(editingId) ?? null) : null;
 
   const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
+
+  const selectedObject = useMemo(() => {
+    const firstId = selectedIds.length === 1 ? selectedIds[0] : undefined;
+    if (!firstId) return null;
+    return objectsById.get(firstId) ?? null;
+  }, [objectsById, selectedIds]);
+
+  const jumpToObject = useCallback(
+    (objectId: string) => {
+      const obj = objectsById.get(objectId);
+      setSelectedIds([objectId]);
+      setHistoryOpen(false);
+      setCommentsTab("selected");
+      setCommentsOpen(true);
+
+      if (obj && size.width > 0 && size.height > 0) {
+        const box = getObjectBoundingBox(obj, objectsById);
+        const targetCenterX = box.x + box.w / 2;
+        const targetCenterY = box.y + box.h / 2;
+        const currentScale = useCanvasStore.getState().viewport.scale;
+        const nextScale = clampScale(Math.max(currentScale, 0.85));
+        setViewport({
+          scale: nextScale,
+          x: size.width / 2 - targetCenterX * nextScale,
+          y: size.height / 2 - targetCenterY * nextScale,
+        });
+      }
+    },
+    [objectsById, setSelectedIds, setViewport, size.height, size.width]
+  );
+
+  useEffect(() => {
+    if (!initialFocusObjectId) {
+      focusedObjectRef.current = null;
+      return;
+    }
+    if (
+      focusedObjectRef.current === initialFocusObjectId ||
+      size.width <= 0 ||
+      size.height <= 0
+    ) {
+      return;
+    }
+    if (objectsById.has(initialFocusObjectId)) {
+      focusedObjectRef.current = initialFocusObjectId;
+      jumpToObject(initialFocusObjectId);
+    }
+  }, [
+    initialFocusObjectId,
+    jumpToObject,
+    objectsById,
+    size.height,
+    size.width,
+  ]);
+
+  const handleNotificationSelect = useCallback(
+    (notification: NotificationItem) => {
+      if (notification.boardId === boardId) {
+        if (notification.objectId) {
+          jumpToObject(notification.objectId);
+        } else {
+          setHistoryOpen(false);
+          setCommentsTab("all");
+          setCommentsOpen(true);
+        }
+        return;
+      }
+
+      const qs = notification.objectId
+        ? `?objectId=${encodeURIComponent(notification.objectId)}`
+        : "";
+      navigate(`/board/${notification.boardId}${qs}`);
+    },
+    [boardId, jumpToObject, navigate]
+  );
 
   const firstSelectedColor = useMemo(() => {
     const firstId = selectedIds[0];
@@ -1169,8 +1317,41 @@ export function BoardCanvas({
 
           <button
             type="button"
+            title="Comments"
+            onClick={() => {
+              setHistoryOpen(false);
+              setCommentsOpen((prev) => {
+                const next = !prev;
+                if (next) {
+                  setCommentsTab(selectedIds.length === 1 ? "selected" : "all");
+                }
+                return next;
+              });
+            }}
+            className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-medium shadow-sm backdrop-blur transition ${
+              commentsOpen
+                ? "border-indigo-300 bg-indigo-50 text-indigo-700"
+                : "border-slate-200 bg-white/95 text-slate-700 hover:bg-slate-50"
+            }`}
+          >
+            <MessageSquare className="h-4 w-4" />
+            Comments
+            {totalUnresolvedCount > 0 && (
+              <span className="rounded-full bg-indigo-600 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-white">
+                {totalUnresolvedCount}
+              </span>
+            )}
+          </button>
+
+          <NotificationsBell onSelectNotification={handleNotificationSelect} />
+
+          <button
+            type="button"
             title="Version History"
-            onClick={() => setHistoryOpen((prev) => !prev)}
+            onClick={() => {
+              setCommentsOpen(false);
+              setHistoryOpen((prev) => !prev);
+            }}
             className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-medium shadow-sm backdrop-blur transition ${
               historyOpen
                 ? "border-indigo-300 bg-indigo-50 text-indigo-700"
@@ -1258,6 +1439,22 @@ export function BoardCanvas({
         onNotify={showToast}
       />
 
+      {/* Comments drawer */}
+      <CommentsDrawer
+        boardId={boardId}
+        role={role}
+        currentUserId={userId}
+        open={commentsOpen}
+        tab={commentsTab}
+        selectedObject={selectedObject}
+        comments={comments}
+        members={members}
+        onTabChange={setCommentsTab}
+        onSelectObject={jumpToObject}
+        onRefresh={refreshComments}
+        onClose={() => setCommentsOpen(false)}
+      />
+
       {/* Bottom floating controls */}
       <div className="pointer-events-none fixed inset-x-0 bottom-5 z-10 flex flex-col items-center gap-2">
         {!readOnly && activeTool === "connector" && (
@@ -1266,15 +1463,34 @@ export function BoardCanvas({
           </div>
         )}
 
-        {!readOnly && selectedIds.length > 0 && editingId === null && (
-          <PropertiesBar
-            selectedCount={selectedIds.length}
-            activeColor={firstSelectedColor}
-            onColorChange={handleColorChange}
-            onBringToFront={() => handleReorder("front")}
-            onSendToBack={() => handleReorder("back")}
-            onDelete={handleDeleteSelected}
-          />
+        {selectedIds.length > 0 && editingId === null && (
+          <div className="pointer-events-auto flex items-center gap-2">
+            {!readOnly && (
+              <PropertiesBar
+                selectedCount={selectedIds.length}
+                activeColor={firstSelectedColor}
+                onColorChange={handleColorChange}
+                onBringToFront={() => handleReorder("front")}
+                onSendToBack={() => handleReorder("back")}
+                onDelete={handleDeleteSelected}
+              />
+            )}
+
+            {selectedIds.length === 1 && role !== "viewer" && (
+              <button
+                type="button"
+                onClick={() => {
+                  setHistoryOpen(false);
+                  setCommentsTab("selected");
+                  setCommentsOpen(true);
+                }}
+                className="inline-flex items-center gap-1.5 rounded-2xl border border-slate-200 bg-white/95 px-3 py-2 text-xs font-medium text-slate-700 shadow-lg backdrop-blur transition hover:bg-indigo-50 hover:text-indigo-700"
+              >
+                <MessageSquare className="h-3.5 w-3.5" />
+                Comment
+              </button>
+            )}
+          </div>
         )}
 
         <CanvasToolbar
@@ -1381,6 +1597,14 @@ export function BoardCanvas({
           </Layer>
         </Stage>
       )}
+
+      {/* Comment count pill badges on visible objects */}
+      <CommentBadgesOverlay
+        visibleObjects={visibleObjects}
+        unresolvedCountsByObjectId={unresolvedCountsByObjectId}
+        viewport={viewport}
+        onBadgeClick={jumpToObject}
+      />
 
       {/* Live remote peer cursors projected from world coordinates */}
       <LiveCursorsOverlay peers={peers} viewport={viewport} />

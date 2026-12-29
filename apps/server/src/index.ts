@@ -1,4 +1,5 @@
 import { env } from "./env.js";
+import { closeAiQueue } from "./ai/queue.js";
 import { app } from "./app.js";
 import { prisma } from "./db.js";
 import { hocuspocusServer } from "./sync/hocuspocus.js";
@@ -48,6 +49,7 @@ async function shutdown(signal: string): Promise<void> {
       });
     });
 
+    await closeAiQueue();
     await prisma.$disconnect();
     console.log("[mirro/server] Shutdown complete.");
     process.exit(0);

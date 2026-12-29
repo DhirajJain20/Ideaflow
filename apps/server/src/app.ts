@@ -2,6 +2,11 @@ import { env } from "./env.js";
 import cors from "cors";
 import express, { type NextFunction, type Request, type Response } from "express";
 import { ZodError } from "zod";
+import {
+  boardAiRouter,
+  internalAiRouter,
+  internalBoardObjectsRouter,
+} from "./routes/ai.js";
 import { authRouter } from "./routes/auth.js";
 import { boardsRouter, shareRouter } from "./routes/boards.js";
 import { commentsRouter } from "./routes/comments.js";
@@ -33,6 +38,10 @@ export function createApp() {
   app.use("/api/auth", authRouter);
   app.use("/api/eval", evalRouter);
   app.use("/api/workspaces", workspacesRouter);
+  app.use("/api/internal", internalAiRouter);
+  // Mount internal X-Internal-Secret route BEFORE requireAuth routers on /api/boards
+  app.use("/api/boards", internalBoardObjectsRouter);
+  app.use("/api/boards", boardAiRouter);
   app.use("/api/boards", objectsRouter);
   app.use("/api/boards", snapshotsRouter);
   app.use("/api/boards", commentsRouter);

@@ -12,6 +12,7 @@ import {
   Plus,
   Redo2,
   RotateCcw,
+  Sparkles,
   Undo2,
 } from "lucide-react";
 import {
@@ -45,6 +46,7 @@ import {
   filterVisibleObjects,
   getVisibleWorldBounds,
 } from "../utils/viewport";
+import { AiPanel } from "./AiPanel";
 import { CanvasToolbar } from "./CanvasToolbar";
 import { CommentBadgesOverlay } from "./CommentBadgesOverlay";
 import { CommentsDrawer, type CommentsTab } from "./CommentsDrawer";
@@ -227,6 +229,7 @@ export function BoardCanvas({
   );
   const [historyOpen, setHistoryOpen] = useState(false);
   const [commentsOpen, setCommentsOpen] = useState(false);
+  const [aiOpen, setAiOpen] = useState(false);
   const [commentsTab, setCommentsTab] = useState<CommentsTab>("all");
   const [comments, setComments] = useState<CommentThread[]>([]);
   const [members, setMembers] = useState<BoardMember[]>([]);
@@ -439,6 +442,7 @@ export function BoardCanvas({
       const obj = objectsById.get(objectId);
       setSelectedIds([objectId]);
       setHistoryOpen(false);
+      setAiOpen(false);
       setCommentsTab("selected");
       setCommentsOpen(true);
 
@@ -489,6 +493,7 @@ export function BoardCanvas({
           jumpToObject(notification.objectId);
         } else {
           setHistoryOpen(false);
+          setAiOpen(false);
           setCommentsTab("all");
           setCommentsOpen(true);
         }
@@ -1317,9 +1322,28 @@ export function BoardCanvas({
 
           <button
             type="button"
+            title="AI Assistant"
+            onClick={() => {
+              setHistoryOpen(false);
+              setCommentsOpen(false);
+              setAiOpen((prev) => !prev);
+            }}
+            className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-medium shadow-sm backdrop-blur transition ${
+              aiOpen
+                ? "border-indigo-300 bg-indigo-50 text-indigo-700"
+                : "border-slate-200 bg-white/95 text-slate-700 hover:bg-slate-50"
+            }`}
+          >
+            <Sparkles className="h-4 w-4" />
+            AI
+          </button>
+
+          <button
+            type="button"
             title="Comments"
             onClick={() => {
               setHistoryOpen(false);
+              setAiOpen(false);
               setCommentsOpen((prev) => {
                 const next = !prev;
                 if (next) {
@@ -1350,6 +1374,7 @@ export function BoardCanvas({
             title="Version History"
             onClick={() => {
               setCommentsOpen(false);
+              setAiOpen(false);
               setHistoryOpen((prev) => !prev);
             }}
             className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-medium shadow-sm backdrop-blur transition ${
@@ -1430,6 +1455,14 @@ export function BoardCanvas({
         </div>
       )}
 
+      {/* AI Assistant drawer */}
+      <AiPanel
+        boardId={boardId}
+        role={role}
+        open={aiOpen}
+        onClose={() => setAiOpen(false)}
+      />
+
       {/* Version history drawer */}
       <HistorySidebar
         boardId={boardId}
@@ -1481,6 +1514,7 @@ export function BoardCanvas({
                 type="button"
                 onClick={() => {
                   setHistoryOpen(false);
+                  setAiOpen(false);
                   setCommentsTab("selected");
                   setCommentsOpen(true);
                 }}

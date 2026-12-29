@@ -49,6 +49,10 @@ export const env = {
   NODE_ENV: nodeEnv,
   IS_PRODUCTION: isProduction,
   JWT_SECRET: jwtSecret,
+  REDIS_URL: process.env.REDIS_URL?.trim() || "redis://localhost:6379",
+  INTERNAL_SERVICE_SECRET: process.env.INTERNAL_SERVICE_SECRET?.trim() ?? "",
+  API_INTERNAL_URL:
+    process.env.API_INTERNAL_URL?.trim() || "http://localhost:4000",
   API_PORT: parsePort("API_PORT", 4000),
   WS_PORT: parsePort("WS_PORT", 4001),
   COMPACTION_THRESHOLD: parsePositiveInt("COMPACTION_THRESHOLD", 50),

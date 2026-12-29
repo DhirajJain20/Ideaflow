@@ -6,9 +6,11 @@ import {
   type BoardObject,
   type CreateObjectInput,
   type UpdateObjectInput,
-} from "./index.js";
+} from "./schemas.js";
+import { AiActionRecordSchema, type AiActionRecord } from "./ai.js";
 
 export const OBJECTS_MAP_NAME = "objects" as const;
+export const AI_ACTIONS_MAP_NAME = "aiActions" as const;
 
 export function getObjectsMap(doc: Y.Doc): Y.Map<Y.Map<unknown>> {
   return doc.getMap<Y.Map<unknown>>(OBJECTS_MAP_NAME);
@@ -94,4 +96,76 @@ export function patchBoardObjectInDoc(
   });
 
   return yMapToBoardObject(yObj);
+}
+
+/**
+ * AI action history stored as `doc.getMap<Y.Map<unknown>>('aiActions')`
+ * keyed by `actionId`. Scalar metadata fields live directly on the nested
+ * Y.Map so toggling `undone` merges cleanly at field level, while immutable
+ * `patches` and optional `summaryData` are JSON-serialized to avoid deeply
+ * nested Y.Map allocations.
+ */
+export function getAiActionsMap(doc: Y.Doc): Y.Map<Y.Map<unknown>> {
+  return doc.getMap<Y.Map<unknown>>(AI_ACTIONS_MAP_NAME);
+}
+
+export function yMapToAiActionRecord(yAction: Y.Map<unknown>): AiActionRecord {
+  const patchesRaw = yAction.get("patchesJson");
+  const summaryRaw = yAction.get("summaryDataJson");
+
+  const patches: unknown =
+    typeof patchesRaw === "string" ? JSON.parse(patchesRaw) : [];
+  const summaryData: unknown =
+    typeof summaryRaw === "string" ? JSON.parse(summaryRaw) : undefined;
+
+  return AiActionRecordSchema.parse({
+    actionId: yAction.get("actionId"),
+    type: yAction.get("type"),
+    label: yAction.get("label"),
+    triggeredByUserId: yAction.get("triggeredByUserId"),
+    createdAt: yAction.get("createdAt"),
+    undone: Boolean(yAction.get("undone")),
+    patches,
+    ...(summaryData !== undefined ? { summaryData } : {}),
+  });
+}
+
+export function upsertAiActionInDoc(doc: Y.Doc, record: AiActionRecord): void {
+  const parsed = AiActionRecordSchema.parse(record);
+  const actionsMap = getAiActionsMap(doc);
+
+  doc.transact(() => {
+    const existing = actionsMap.get(parsed.actionId);
+    const yAction =
+      existing instanceof Y.Map ? existing : new Y.Map<unknown>();
+
+    yAction.set("actionId", parsed.actionId);
+    yAction.set("type", parsed.type);
+    yAction.set("label", parsed.label);
+    yAction.set("triggeredByUserId", parsed.triggeredByUserId);
+    yAction.set("createdAt", parsed.createdAt);
+    yAction.set("undone", parsed.undone);
+    yAction.set("patchesJson", JSON.stringify(parsed.patches));
+
+    if (parsed.summaryData !== undefined) {
+      yAction.set("summaryDataJson", JSON.stringify(parsed.summaryData));
+    } else if (yAction.has("summaryDataJson")) {
+      yAction.delete("summaryDataJson");
+    }
+
+    if (!(existing instanceof Y.Map)) {
+      actionsMap.set(parsed.actionId, yAction);
+    }
+  });
+}
+
+export function listAiActions(doc: Y.Doc): AiActionRecord[] {
+  const actionsMap = getAiActionsMap(doc);
+  const result: AiActionRecord[] = [];
+  actionsMap.forEach((value) => {
+    if (value instanceof Y.Map) {
+      result.push(yMapToAiActionRecord(value));
+    }
+  });
+  return result.sort((a, b) => b.createdAt - a.createdAt);
 }

@@ -79,6 +79,15 @@ export interface SnapshotPreviewResponse {
   objects: BoardObject[];
 }
 
+export interface AiJobStatusResponse {
+  jobId: string;
+  status: string;
+  progress: number;
+  step: string;
+  result: Record<string, unknown> | null;
+  error: string | null;
+}
+
 export interface RestoreSnapshotResponse {
   restoredFromId: string;
   objectCount: number;
@@ -324,5 +333,18 @@ export const api = {
     return request<{ updatedCount: number }>("/api/notifications/read-all", {
       method: "POST",
     });
+  },
+
+  createAiJob(boardId: string, input: { type: "ping" }) {
+    return request<{ jobId: string; status: "queued" }>(
+      `/api/boards/${encodeURIComponent(boardId)}/ai/jobs`,
+      { method: "POST", body: input }
+    );
+  },
+
+  getAiJob(boardId: string, jobId: string) {
+    return request<AiJobStatusResponse>(
+      `/api/boards/${encodeURIComponent(boardId)}/ai/jobs/${encodeURIComponent(jobId)}`
+    );
   },
 };

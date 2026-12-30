@@ -1,4 +1,4 @@
-import { ArrowDownToLine, ArrowUpToLine, Trash2 } from "lucide-react";
+import { ArrowDownToLine, ArrowUpToLine, Sparkles, Trash2 } from "lucide-react";
 
 const COLOR_SWATCHES = [
   { label: "Yellow", value: "#FEF08A" },
@@ -14,6 +14,8 @@ const COLOR_SWATCHES = [
 interface PropertiesBarProps {
   selectedCount: number;
   activeColor?: string;
+  showClusterButton?: boolean;
+  onCluster?: () => void;
   onColorChange: (color: string) => void;
   onBringToFront: () => void;
   onSendToBack: () => void;
@@ -23,6 +25,8 @@ interface PropertiesBarProps {
 export function PropertiesBar({
   selectedCount,
   activeColor,
+  showClusterButton = false,
+  onCluster,
   onColorChange,
   onBringToFront,
   onSendToBack,
@@ -87,6 +91,21 @@ export function PropertiesBar({
       >
         <Trash2 className="h-4 w-4" />
       </button>
+
+      {showClusterButton && onCluster && (
+        <>
+          <div className="h-5 w-px bg-slate-200" />
+          <button
+            type="button"
+            title="Cluster selected sticky notes with AI"
+            onClick={onCluster}
+            className="inline-flex items-center gap-1 rounded-xl bg-indigo-50 px-2.5 py-1 text-xs font-medium text-indigo-700 transition hover:bg-indigo-100"
+          >
+            <Sparkles className="h-3.5 w-3.5" />
+            Cluster
+          </button>
+        </>
+      )}
     </div>
   );
 }

@@ -342,6 +342,16 @@ export const api = {
     );
   },
 
+  createClusterJob(boardId: string, objectIds?: string[]) {
+    return request<{ jobId: string; status: "queued" }>(
+      `/api/boards/${encodeURIComponent(boardId)}/ai/cluster`,
+      {
+        method: "POST",
+        body: objectIds && objectIds.length > 0 ? { objectIds } : {},
+      }
+    );
+  },
+
   getAiJob(boardId: string, jobId: string) {
     return request<AiJobStatusResponse>(
       `/api/boards/${encodeURIComponent(boardId)}/ai/jobs/${encodeURIComponent(jobId)}`

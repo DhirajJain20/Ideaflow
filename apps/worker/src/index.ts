@@ -2,6 +2,7 @@ import { workerEnv } from "./env.js";
 import { Worker, type Job } from "bullmq";
 import { Redis } from "ioredis";
 import type { AiJobData, AiJobProgress } from "@mirro/shared";
+import { handleClusterJob } from "./handlers/cluster.js";
 
 const AI_QUEUE_NAME = "mirro-ai";
 
@@ -52,6 +53,8 @@ async function processJob(job: Job<AiJobData>): Promise<unknown> {
     }
 
     case "cluster":
+      return handleClusterJob(job);
+
     case "diagram":
     case "summary":
       throw new Error(`AI job type "${type}" is not implemented yet.`);

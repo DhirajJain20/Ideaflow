@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import { Router, type NextFunction, type Request, type Response } from "express";
 import {
   AiJobProgressSchema,
+  ClusterRequestSchema,
   CreateAiJobSchema,
   InternalAiApplySchema,
   createBoardObjectInDoc,
@@ -63,6 +64,33 @@ boardAiRouter.post(
       userId: req.user.id,
       type: data.type,
       ...(data.payload !== undefined ? { payload: data.payload } : {}),
+    });
+
+    res.status(202).json({
+      jobId: String(job.id),
+      status: "queued",
+    });
+  })
+);
+
+boardAiRouter.post(
+  "/:boardId/ai/cluster",
+  requireBoardRole(["owner", "editor"]),
+  asyncHandler(async (req, res) => {
+    const boardId = req.params.boardId;
+    if (!boardId || !req.user) {
+      res.status(401).json({ error: "Unauthorized" });
+      return;
+    }
+
+    const data = parseBody(ClusterRequestSchema, req.body ?? {}, res);
+    if (!data) return;
+
+    const job = await aiQueue.add("cluster", {
+      boardId,
+      userId: req.user.id,
+      type: "cluster",
+      payload: data.objectIds !== undefined ? { objectIds: data.objectIds } : {},
     });
 
     res.status(202).json({

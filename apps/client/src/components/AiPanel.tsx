@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   CheckCircle2,
   GitBranch,
@@ -9,29 +9,87 @@ import {
   X,
   XCircle,
 } from "lucide-react";
-import type { Role } from "@mirro/shared";
+import type { BoardObject, Role } from "@mirro/shared";
 import { ApiError, api, type AiJobStatusResponse } from "../lib/api";
 
 type AiTab = "cluster" | "diagram" | "summary" | "actions";
+
+interface ClusterSummaryTheme {
+  frameId: string;
+  label: string;
+  color: string;
+  stickyIds: string[];
+}
+
+interface ClusterJobResult {
+  actionId: string;
+  provider?: string;
+  model?: string;
+  themeCount: number;
+  stickyCount: number;
+  themes: ClusterSummaryTheme[];
+}
+
+export interface ExternalClusterRequest {
+  id: number;
+  objectIds: string[];
+}
 
 interface AiPanelProps {
   boardId: string;
   role: Role;
   open: boolean;
+  objects: readonly BoardObject[];
+  selectedIds: readonly string[];
+  externalClusterRequest?: ExternalClusterRequest | null;
   onClose: () => void;
+  onNotify?: (message: string) => void;
 }
 
 const POLL_INTERVAL_MS = 600;
 
-export function AiPanel({ boardId, role, open, onClose }: AiPanelProps) {
+function isClusterResult(value: unknown): value is ClusterJobResult {
+  if (!value || typeof value !== "object") return false;
+  const candidate = value as Partial<ClusterJobResult>;
+  return (
+    typeof candidate.themeCount === "number" &&
+    typeof candidate.stickyCount === "number" &&
+    Array.isArray(candidate.themes)
+  );
+}
+
+export function AiPanel({
+  boardId,
+  role,
+  open,
+  objects,
+  selectedIds,
+  externalClusterRequest,
+  onClose,
+  onNotify,
+}: AiPanelProps) {
   const [activeTab, setActiveTab] = useState<AiTab>("cluster");
   const [jobState, setJobState] = useState<AiJobStatusResponse | null>(null);
+  const [activeJobKind, setActiveJobKind] = useState<"ping" | "cluster" | null>(
+    null
+  );
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const pollTimerRef = useRef<number | null>(null);
   const isMountedRef = useRef(true);
+  const handledExternalReqRef = useRef<number | null>(null);
 
   const canRunAi = role === "owner" || role === "editor";
+
+  const allStickies = useMemo(
+    () => objects.filter((obj) => obj.type === "sticky"),
+    [objects]
+  );
+
+  const selectedStickies = useMemo(() => {
+    const selectedSet = new Set(selectedIds);
+    return allStickies.filter((obj) => selectedSet.has(obj.id));
+  }, [allStickies, selectedIds]);
 
   const stopPolling = useCallback(() => {
     if (pollTimerRef.current !== null) {
@@ -51,11 +109,12 @@ export function AiPanel({ boardId, role, open, onClose }: AiPanelProps) {
   useEffect(() => {
     stopPolling();
     setJobState(null);
+    setActiveJobKind(null);
     setError(null);
   }, [boardId, stopPolling]);
 
   const pollJob = useCallback(
-    async (jobId: string) => {
+    async (jobId: string, kind: "ping" | "cluster") => {
       try {
         const res = await api.getAiJob(boardId, jobId);
         if (!isMountedRef.current) return;
@@ -65,12 +124,16 @@ export function AiPanel({ boardId, role, open, onClose }: AiPanelProps) {
           stopPolling();
           if (res.status === "failed") {
             setError(res.error ?? "AI job failed.");
+          } else if (kind === "cluster" && isClusterResult(res.result)) {
+            onNotify?.(
+              `Clustered ${res.result.stickyCount} stickies into ${res.result.themeCount} themes`
+            );
           }
           return;
         }
 
         pollTimerRef.current = window.setTimeout(() => {
-          void pollJob(jobId);
+          void pollJob(jobId, kind);
         }, POLL_INTERVAL_MS);
       } catch (err) {
         if (!isMountedRef.current) return;
@@ -80,12 +143,63 @@ export function AiPanel({ boardId, role, open, onClose }: AiPanelProps) {
         );
       }
     },
-    [boardId, stopPolling]
+    [boardId, onNotify, stopPolling]
   );
+
+  const startClusterJob = useCallback(
+    async (objectIds?: string[]) => {
+      if (!canRunAi || submitting) return;
+      stopPolling();
+      setActiveTab("cluster");
+      setActiveJobKind("cluster");
+      setSubmitting(true);
+      setError(null);
+      setJobState(null);
+
+      try {
+        const created = await api.createClusterJob(boardId, objectIds);
+        if (!isMountedRef.current) return;
+        setJobState({
+          jobId: created.jobId,
+          status: "queued",
+          progress: 0,
+          step: "Queued",
+          result: null,
+          error: null,
+        });
+        pollTimerRef.current = window.setTimeout(() => {
+          void pollJob(created.jobId, "cluster");
+        }, 150);
+      } catch (err) {
+        if (!isMountedRef.current) return;
+        setError(
+          err instanceof ApiError ? err.message : "Failed to start clustering."
+        );
+      } finally {
+        if (isMountedRef.current) setSubmitting(false);
+      }
+    },
+    [boardId, canRunAi, pollJob, stopPolling, submitting]
+  );
+
+  useEffect(() => {
+    if (
+      !open ||
+      !externalClusterRequest ||
+      handledExternalReqRef.current === externalClusterRequest.id
+    ) {
+      return;
+    }
+    handledExternalReqRef.current = externalClusterRequest.id;
+    if (externalClusterRequest.objectIds.length >= 2) {
+      void startClusterJob(externalClusterRequest.objectIds);
+    }
+  }, [externalClusterRequest, open, startClusterJob]);
 
   const handleTestPing = async () => {
     if (!canRunAi || submitting) return;
     stopPolling();
+    setActiveJobKind("ping");
     setSubmitting(true);
     setError(null);
     setJobState(null);
@@ -102,7 +216,7 @@ export function AiPanel({ boardId, role, open, onClose }: AiPanelProps) {
         error: null,
       });
       pollTimerRef.current = window.setTimeout(() => {
-        void pollJob(created.jobId);
+        void pollJob(created.jobId, "ping");
       }, 150);
     } catch (err) {
       if (!isMountedRef.current) return;
@@ -120,6 +234,13 @@ export function AiPanel({ boardId, role, open, onClose }: AiPanelProps) {
     jobState !== null &&
     jobState.status !== "completed" &&
     jobState.status !== "failed";
+
+  const clusterResult =
+    activeJobKind === "cluster" &&
+    jobState?.status === "completed" &&
+    isClusterResult(jobState.result)
+      ? jobState.result
+      : null;
 
   return (
     <aside className="pointer-events-auto fixed bottom-3 right-3 top-16 z-30 flex w-80 max-w-[calc(100vw-24px)] flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white/95 shadow-xl backdrop-blur">
@@ -178,14 +299,130 @@ export function AiPanel({ boardId, role, open, onClose }: AiPanelProps) {
         )}
 
         {activeTab === "cluster" && (
-          <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50/60 p-3">
-            <h3 className="text-xs font-semibold text-slate-900">
-              Auto-Cluster Stickies
-            </h3>
-            <p className="text-xs leading-relaxed text-slate-600">
-              Group related sticky notes into labeled frames automatically.
-              Coming in Milestone 4.2.
-            </p>
+          <div className="space-y-3">
+            <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50/60 p-3">
+              <h3 className="text-xs font-semibold text-slate-900">
+                Auto-Cluster Stickies
+              </h3>
+              <p className="text-xs leading-relaxed text-slate-600">
+                Group related sticky notes into labeled, color-tinted frames
+                without overlapping.
+              </p>
+
+              <div className="flex items-center justify-between rounded-lg bg-white px-2.5 py-1.5 text-[11px] text-slate-600 border border-slate-200">
+                <span>
+                  <strong className="text-slate-900">
+                    {selectedStickies.length}
+                  </strong>{" "}
+                  sticky note{selectedStickies.length === 1 ? "" : "s"} selected
+                </span>
+                <span className="text-slate-400">
+                  {allStickies.length} total
+                </span>
+              </div>
+
+              <div className="space-y-2 pt-1">
+                <button
+                  type="button"
+                  disabled={
+                    !canRunAi ||
+                    submitting ||
+                    isRunning ||
+                    selectedStickies.length < 2
+                  }
+                  onClick={() =>
+                    void startClusterJob(selectedStickies.map((s) => s.id))
+                  }
+                  className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-2 text-xs font-medium text-white shadow-sm transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  <Layers className="h-3.5 w-3.5" />
+                  Cluster Selected
+                </button>
+
+                <button
+                  type="button"
+                  disabled={
+                    !canRunAi ||
+                    submitting ||
+                    isRunning ||
+                    allStickies.length < 2
+                  }
+                  onClick={() => void startClusterJob()}
+                  className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-indigo-200 bg-white px-3 py-2 text-xs font-medium text-indigo-700 transition hover:bg-indigo-50 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  <Sparkles className="h-3.5 w-3.5" />
+                  Cluster All Stickies ({allStickies.length})
+                </button>
+              </div>
+            </div>
+
+            {activeJobKind === "cluster" && jobState && (
+              <div className="space-y-2 rounded-xl border border-slate-200 bg-white p-3">
+                <div className="flex items-center justify-between text-[11px]">
+                  <span className="font-medium text-slate-700">
+                    {jobState.step}
+                  </span>
+                  <span className="tabular-nums font-semibold text-indigo-700">
+                    {Math.round(jobState.progress)}%
+                  </span>
+                </div>
+
+                <div className="h-2 w-full overflow-hidden rounded-full bg-slate-100">
+                  <div
+                    className={`h-full rounded-full transition-all duration-300 ${
+                      jobState.status === "failed"
+                        ? "bg-rose-500"
+                        : jobState.status === "completed"
+                          ? "bg-emerald-500"
+                          : "bg-indigo-600"
+                    }`}
+                    style={{
+                      width: `${Math.max(4, Math.min(100, jobState.progress))}%`,
+                    }}
+                  />
+                </div>
+
+                {clusterResult && (
+                  <div className="space-y-1.5 pt-1">
+                    <div className="flex items-center gap-1.5 text-[11px] font-medium text-emerald-700">
+                      <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                      <span>
+                        Created {clusterResult.themeCount} themes (
+                        {clusterResult.stickyCount} stickies)
+                      </span>
+                    </div>
+                    <ul className="space-y-1">
+                      {clusterResult.themes.map((theme) => (
+                        <li
+                          key={theme.frameId}
+                          className="flex items-center justify-between rounded-lg border border-slate-100 bg-slate-50 px-2.5 py-1.5 text-[11px]"
+                        >
+                          <span className="flex items-center gap-2 truncate font-medium text-slate-800">
+                            <span
+                              className="h-3 w-3 shrink-0 rounded border border-slate-300"
+                              style={{ backgroundColor: theme.color }}
+                            />
+                            <span className="truncate">{theme.label}</span>
+                          </span>
+                          <span className="ml-2 shrink-0 text-slate-500">
+                            {theme.stickyIds.length}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                {jobState.status === "failed" && (
+                  <div className="flex items-start gap-1.5 text-[11px] text-rose-700">
+                    <XCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                    <span className="break-words">
+                      {jobState.error ?? "Clustering failed"}
+                    </span>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         )}
 
@@ -225,33 +462,34 @@ export function AiPanel({ boardId, role, open, onClose }: AiPanelProps) {
           </div>
         )}
 
-        {/* Temporary end-to-end BullMQ worker smoke control (Milestone 4.1) */}
-        <div className="space-y-3 rounded-xl border border-indigo-100 bg-indigo-50/40 p-3">
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-semibold uppercase tracking-wide text-indigo-700">
-              Worker Health Check
-            </span>
-          </div>
-          <p className="text-xs text-slate-600">
-            Enqueue a <code className="rounded bg-white px-1 py-0.5 text-[11px]">ping</code> job to verify the Redis/BullMQ worker and live progress polling.
+        {error && !jobState?.error && (
+          <p className="rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-2 text-[11px] text-rose-700">
+            {error}
           </p>
+        )}
+
+        {/* Temporary end-to-end BullMQ worker smoke control */}
+        <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50/40 p-3">
+          <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+            Worker Health Check
+          </span>
 
           <button
             type="button"
             disabled={!canRunAi || submitting || isRunning}
             onClick={() => void handleTestPing()}
-            className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-2 text-xs font-medium text-white shadow-sm transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50"
+            className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
           >
             <Sparkles className="h-3.5 w-3.5" />
-            {submitting
+            {submitting && activeJobKind === "ping"
               ? "Queueing..."
-              : isRunning
+              : isRunning && activeJobKind === "ping"
                 ? "Running..."
                 : "Test AI Worker"}
           </button>
 
-          {jobState && (
-            <div className="space-y-2 rounded-lg border border-slate-200 bg-white p-2.5">
+          {activeJobKind === "ping" && jobState && (
+            <div className="space-y-1.5 rounded-lg border border-slate-200 bg-white p-2">
               <div className="flex items-center justify-between text-[11px]">
                 <span className="font-medium text-slate-700">
                   {jobState.step}
@@ -260,8 +498,7 @@ export function AiPanel({ boardId, role, open, onClose }: AiPanelProps) {
                   {Math.round(jobState.progress)}%
                 </span>
               </div>
-
-              <div className="h-2 w-full overflow-hidden rounded-full bg-slate-100">
+              <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-100">
                 <div
                   className={`h-full rounded-full transition-all duration-300 ${
                     jobState.status === "failed"
@@ -275,31 +512,12 @@ export function AiPanel({ boardId, role, open, onClose }: AiPanelProps) {
                   }}
                 />
               </div>
-
               {jobState.status === "completed" && (
-                <div className="flex items-start gap-1.5 text-[11px] text-emerald-700">
-                  <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                  <span className="break-words">
-                    Completed: {JSON.stringify(jobState.result)}
-                  </span>
-                </div>
-              )}
-
-              {jobState.status === "failed" && (
-                <div className="flex items-start gap-1.5 text-[11px] text-rose-700">
-                  <XCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                  <span className="break-words">
-                    {jobState.error ?? "Job failed"}
-                  </span>
-                </div>
+                <p className="break-words text-[10px] text-emerald-700">
+                  {JSON.stringify(jobState.result)}
+                </p>
               )}
             </div>
-          )}
-
-          {error && !jobState?.error && (
-            <p className="rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-2 text-[11px] text-rose-700">
-              {error}
-            </p>
           )}
         </div>
       </div>

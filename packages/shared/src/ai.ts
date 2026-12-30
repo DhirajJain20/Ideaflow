@@ -43,6 +43,23 @@ export const CreateAiJobSchema = z.object({
 });
 export type CreateAiJobInput = z.infer<typeof CreateAiJobSchema>;
 
+export const ClusterRequestSchema = z.object({
+  objectIds: z.array(z.string().uuid()).optional(),
+});
+export type ClusterRequestInput = z.infer<typeof ClusterRequestSchema>;
+
+export const ClusterThemeSchema = z.object({
+  label: z.string().min(1).max(80),
+  color: z.string().min(1).max(32),
+  stickyIds: z.array(z.string()),
+});
+export type ClusterTheme = z.infer<typeof ClusterThemeSchema>;
+
+export const ClusterResultSchema = z.object({
+  themes: z.array(ClusterThemeSchema).min(1),
+});
+export type ClusterResult = z.infer<typeof ClusterResultSchema>;
+
 export const InternalAiCreateItemSchema = z.object({
   id: z.string().uuid().optional(),
   object: CreateObjectSchema,

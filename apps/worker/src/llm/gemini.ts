@@ -1,11 +1,14 @@
-import type { z } from "zod";
 import { workerEnv } from "../env.js";
+
+export interface SchemaParser<T> {
+  parse: (data: unknown) => T;
+}
 
 export interface GenerateStructuredJsonOptions<T> {
   prompt: string;
   systemInstruction?: string;
   responseSchema: Record<string, unknown>;
-  zodSchema: z.ZodType<T>;
+  zodSchema: SchemaParser<T>;
   mockFactory: () => T;
 }
 

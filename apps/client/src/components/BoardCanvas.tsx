@@ -46,7 +46,7 @@ import {
   filterVisibleObjects,
   getVisibleWorldBounds,
 } from "../utils/viewport";
-import { AiPanel } from "./AiPanel";
+import { AiPanel, type ExternalClusterRequest } from "./AiPanel";
 import { CanvasToolbar } from "./CanvasToolbar";
 import { CommentBadgesOverlay } from "./CommentBadgesOverlay";
 import { CommentsDrawer, type CommentsTab } from "./CommentsDrawer";
@@ -230,6 +230,9 @@ export function BoardCanvas({
   const [historyOpen, setHistoryOpen] = useState(false);
   const [commentsOpen, setCommentsOpen] = useState(false);
   const [aiOpen, setAiOpen] = useState(false);
+  const [clusterRequest, setClusterRequest] =
+    useState<ExternalClusterRequest | null>(null);
+  const clusterReqSeqRef = useRef(0);
   const [commentsTab, setCommentsTab] = useState<CommentsTab>("all");
   const [comments, setComments] = useState<CommentThread[]>([]);
   const [members, setMembers] = useState<BoardMember[]>([]);
@@ -430,6 +433,15 @@ export function BoardCanvas({
   const editingObject = editingId ? (objectsById.get(editingId) ?? null) : null;
 
   const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
+
+  const selectedStickyIds = useMemo(() => {
+    const ids: string[] = [];
+    for (const id of selectedIds) {
+      const obj = objectsById.get(id);
+      if (obj?.type === "sticky") ids.push(id);
+    }
+    return ids;
+  }, [objectsById, selectedIds]);
 
   const selectedObject = useMemo(() => {
     const firstId = selectedIds.length === 1 ? selectedIds[0] : undefined;
@@ -1460,7 +1472,11 @@ export function BoardCanvas({
         boardId={boardId}
         role={role}
         open={aiOpen}
+        objects={objects}
+        selectedIds={selectedIds}
+        externalClusterRequest={clusterRequest}
         onClose={() => setAiOpen(false)}
+        onNotify={showToast}
       />
 
       {/* Version history drawer */}
@@ -1502,6 +1518,17 @@ export function BoardCanvas({
               <PropertiesBar
                 selectedCount={selectedIds.length}
                 activeColor={firstSelectedColor}
+                showClusterButton={selectedStickyIds.length >= 2}
+                onCluster={() => {
+                  setHistoryOpen(false);
+                  setCommentsOpen(false);
+                  setAiOpen(true);
+                  clusterReqSeqRef.current += 1;
+                  setClusterRequest({
+                    id: clusterReqSeqRef.current,
+                    objectIds: [...selectedStickyIds],
+                  });
+                }}
                 onColorChange={handleColorChange}
                 onBringToFront={() => handleReorder("front")}
                 onSendToBack={() => handleReorder("back")}

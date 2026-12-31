@@ -30,6 +30,23 @@ interface ClusterJobResult {
   themes: ClusterSummaryTheme[];
 }
 
+interface DiagramBounds {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+interface DiagramJobResult {
+  actionId: string;
+  provider?: string;
+  model?: string;
+  title: string;
+  nodeCount: number;
+  edgeCount: number;
+  bounds: DiagramBounds;
+}
+
 export interface ExternalClusterRequest {
   id: number;
   objectIds: string[];
@@ -42,11 +59,19 @@ interface AiPanelProps {
   objects: readonly BoardObject[];
   selectedIds: readonly string[];
   externalClusterRequest?: ExternalClusterRequest | null;
+  getViewportCenter?: () => { x: number; y: number };
+  onFocusBounds?: (bounds: DiagramBounds) => void;
   onClose: () => void;
   onNotify?: (message: string) => void;
 }
 
 const POLL_INTERVAL_MS = 600;
+
+const DIAGRAM_EXAMPLES = [
+  "Draw the architecture of a URL shortener",
+  "Design a realtime chat system with WebSockets",
+  "Map an e-commerce checkout and payment flow",
+] as const;
 
 function isClusterResult(value: unknown): value is ClusterJobResult {
   if (!value || typeof value !== "object") return false;
@@ -58,6 +83,21 @@ function isClusterResult(value: unknown): value is ClusterJobResult {
   );
 }
 
+function isDiagramResult(value: unknown): value is DiagramJobResult {
+  if (!value || typeof value !== "object") return false;
+  const candidate = value as Partial<DiagramJobResult>;
+  return (
+    typeof candidate.title === "string" &&
+    typeof candidate.nodeCount === "number" &&
+    typeof candidate.edgeCount === "number" &&
+    !!candidate.bounds &&
+    typeof candidate.bounds.x === "number" &&
+    typeof candidate.bounds.y === "number" &&
+    typeof candidate.bounds.w === "number" &&
+    typeof candidate.bounds.h === "number"
+  );
+}
+
 export function AiPanel({
   boardId,
   role,
@@ -65,14 +105,17 @@ export function AiPanel({
   objects,
   selectedIds,
   externalClusterRequest,
+  getViewportCenter,
+  onFocusBounds,
   onClose,
   onNotify,
 }: AiPanelProps) {
   const [activeTab, setActiveTab] = useState<AiTab>("cluster");
+  const [diagramPrompt, setDiagramPrompt] = useState("");
   const [jobState, setJobState] = useState<AiJobStatusResponse | null>(null);
-  const [activeJobKind, setActiveJobKind] = useState<"ping" | "cluster" | null>(
-    null
-  );
+  const [activeJobKind, setActiveJobKind] = useState<
+    "ping" | "cluster" | "diagram" | null
+  >(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const pollTimerRef = useRef<number | null>(null);
@@ -114,7 +157,7 @@ export function AiPanel({
   }, [boardId, stopPolling]);
 
   const pollJob = useCallback(
-    async (jobId: string, kind: "ping" | "cluster") => {
+    async (jobId: string, kind: "ping" | "cluster" | "diagram") => {
       try {
         const res = await api.getAiJob(boardId, jobId);
         if (!isMountedRef.current) return;
@@ -127,6 +170,11 @@ export function AiPanel({
           } else if (kind === "cluster" && isClusterResult(res.result)) {
             onNotify?.(
               `Clustered ${res.result.stickyCount} stickies into ${res.result.themeCount} themes`
+            );
+          } else if (kind === "diagram" && isDiagramResult(res.result)) {
+            onFocusBounds?.(res.result.bounds);
+            onNotify?.(
+              `Generated "${res.result.title}" (${res.result.nodeCount} nodes, ${res.result.edgeCount} edges)`
             );
           }
           return;
@@ -143,7 +191,7 @@ export function AiPanel({
         );
       }
     },
-    [boardId, onNotify, stopPolling]
+    [boardId, onFocusBounds, onNotify, stopPolling]
   );
 
   const startClusterJob = useCallback(
@@ -196,6 +244,47 @@ export function AiPanel({
     }
   }, [externalClusterRequest, open, startClusterJob]);
 
+  const handleGenerateDiagram = async () => {
+    const trimmed = diagramPrompt.trim();
+    if (!canRunAi || submitting || !trimmed) return;
+
+    stopPolling();
+    setActiveTab("diagram");
+    setActiveJobKind("diagram");
+    setSubmitting(true);
+    setError(null);
+    setJobState(null);
+
+    try {
+      const center = getViewportCenter?.();
+      const created = await api.createDiagramJob(boardId, {
+        prompt: trimmed,
+        ...(center ? { originX: center.x, originY: center.y } : {}),
+      });
+      if (!isMountedRef.current) return;
+      setJobState({
+        jobId: created.jobId,
+        status: "queued",
+        progress: 0,
+        step: "Queued",
+        result: null,
+        error: null,
+      });
+      pollTimerRef.current = window.setTimeout(() => {
+        void pollJob(created.jobId, "diagram");
+      }, 150);
+    } catch (err) {
+      if (!isMountedRef.current) return;
+      setError(
+        err instanceof ApiError
+          ? err.message
+          : "Failed to start diagram generation."
+      );
+    } finally {
+      if (isMountedRef.current) setSubmitting(false);
+    }
+  };
+
   const handleTestPing = async () => {
     if (!canRunAi || submitting) return;
     stopPolling();
@@ -239,6 +328,13 @@ export function AiPanel({
     activeJobKind === "cluster" &&
     jobState?.status === "completed" &&
     isClusterResult(jobState.result)
+      ? jobState.result
+      : null;
+
+  const diagramResult =
+    activeJobKind === "diagram" &&
+    jobState?.status === "completed" &&
+    isDiagramResult(jobState.result)
       ? jobState.result
       : null;
 
@@ -427,14 +523,111 @@ export function AiPanel({
         )}
 
         {activeTab === "diagram" && (
-          <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50/60 p-3">
-            <h3 className="text-xs font-semibold text-slate-900">
-              Generate Diagram
-            </h3>
-            <p className="text-xs leading-relaxed text-slate-600">
-              Turn a prompt into structured nodes and connectors on the board.
-              Coming in Milestone 4.3.
-            </p>
+          <div className="space-y-3">
+            <div className="space-y-2.5 rounded-xl border border-slate-200 bg-slate-50/60 p-3">
+              <h3 className="text-xs font-semibold text-slate-900">
+                Generate Diagram
+              </h3>
+              <p className="text-xs leading-relaxed text-slate-600">
+                Describe an architecture or workflow to place editable shapes
+                and anchored arrows at your current viewport center.
+              </p>
+
+              <textarea
+                rows={3}
+                maxLength={1000}
+                value={diagramPrompt}
+                disabled={!canRunAi || submitting || isRunning}
+                onChange={(e) => setDiagramPrompt(e.target.value)}
+                placeholder="e.g. Draw the architecture of a URL shortener"
+                className="w-full resize-none rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 disabled:bg-slate-100 disabled:text-slate-400"
+              />
+
+              <div className="space-y-1">
+                <span className="text-[10px] font-medium uppercase tracking-wide text-slate-400">
+                  Examples
+                </span>
+                <div className="flex flex-col gap-1">
+                  {DIAGRAM_EXAMPLES.map((example) => (
+                    <button
+                      key={example}
+                      type="button"
+                      disabled={!canRunAi || submitting || isRunning}
+                      onClick={() => setDiagramPrompt(example)}
+                      className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-left text-[11px] text-slate-700 transition hover:border-indigo-200 hover:bg-indigo-50 hover:text-indigo-700 disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      {example}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <button
+                type="button"
+                disabled={
+                  !canRunAi || submitting || isRunning || !diagramPrompt.trim()
+                }
+                onClick={() => void handleGenerateDiagram()}
+                className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-2 text-xs font-medium text-white shadow-sm transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <GitBranch className="h-3.5 w-3.5" />
+                {submitting && activeJobKind === "diagram"
+                  ? "Queueing..."
+                  : isRunning && activeJobKind === "diagram"
+                    ? "Generating..."
+                    : "Generate Diagram"}
+              </button>
+            </div>
+
+            {activeJobKind === "diagram" && jobState && (
+              <div className="space-y-2 rounded-xl border border-slate-200 bg-white p-3">
+                <div className="flex items-center justify-between text-[11px]">
+                  <span className="font-medium text-slate-700">
+                    {jobState.step}
+                  </span>
+                  <span className="tabular-nums font-semibold text-indigo-700">
+                    {Math.round(jobState.progress)}%
+                  </span>
+                </div>
+
+                <div className="h-2 w-full overflow-hidden rounded-full bg-slate-100">
+                  <div
+                    className={`h-full rounded-full transition-all duration-300 ${
+                      jobState.status === "failed"
+                        ? "bg-rose-500"
+                        : jobState.status === "completed"
+                          ? "bg-emerald-500"
+                          : "bg-indigo-600"
+                    }`}
+                    style={{
+                      width: `${Math.max(4, Math.min(100, jobState.progress))}%`,
+                    }}
+                  />
+                </div>
+
+                {diagramResult && (
+                  <div className="space-y-1.5 pt-1 text-[11px] text-emerald-700">
+                    <div className="flex items-center gap-1.5 font-medium">
+                      <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                      <span className="truncate">{diagramResult.title}</span>
+                    </div>
+                    <p className="text-slate-600">
+                      {diagramResult.nodeCount} editable nodes ·{" "}
+                      {diagramResult.edgeCount} anchored connectors
+                    </p>
+                  </div>
+                )}
+
+                {jobState.status === "failed" && (
+                  <div className="flex items-start gap-1.5 text-[11px] text-rose-700">
+                    <XCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                    <span className="break-words">
+                      {jobState.error ?? "Diagram generation failed"}
+                    </span>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         )}
 

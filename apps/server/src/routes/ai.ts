@@ -4,6 +4,7 @@ import {
   AiJobProgressSchema,
   ClusterRequestSchema,
   CreateAiJobSchema,
+  DiagramRequestSchema,
   InternalAiApplySchema,
   createBoardObjectInDoc,
   getObjectsMap,
@@ -91,6 +92,37 @@ boardAiRouter.post(
       userId: req.user.id,
       type: "cluster",
       payload: data.objectIds !== undefined ? { objectIds: data.objectIds } : {},
+    });
+
+    res.status(202).json({
+      jobId: String(job.id),
+      status: "queued",
+    });
+  })
+);
+
+boardAiRouter.post(
+  "/:boardId/ai/diagram",
+  requireBoardRole(["owner", "editor"]),
+  asyncHandler(async (req, res) => {
+    const boardId = req.params.boardId;
+    if (!boardId || !req.user) {
+      res.status(401).json({ error: "Unauthorized" });
+      return;
+    }
+
+    const data = parseBody(DiagramRequestSchema, req.body, res);
+    if (!data) return;
+
+    const job = await aiQueue.add("diagram", {
+      boardId,
+      userId: req.user.id,
+      type: "diagram",
+      payload: {
+        prompt: data.prompt,
+        ...(data.originX !== undefined ? { originX: data.originX } : {}),
+        ...(data.originY !== undefined ? { originY: data.originY } : {}),
+      },
     });
 
     res.status(202).json({

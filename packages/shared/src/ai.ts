@@ -60,6 +60,36 @@ export const ClusterResultSchema = z.object({
 });
 export type ClusterResult = z.infer<typeof ClusterResultSchema>;
 
+export const DiagramNodeSchema = z.object({
+  key: z.string().min(1).max(64),
+  label: z.string().min(1).max(80),
+  shape: z.enum(["rect", "ellipse", "sticky"]),
+  tier: z.number().int().min(0).max(4),
+  color: z.string().max(32).optional(),
+});
+export type DiagramNode = z.infer<typeof DiagramNodeSchema>;
+
+export const DiagramEdgeSchema = z.object({
+  from: z.string().min(1).max(64),
+  to: z.string().min(1).max(64),
+  label: z.string().max(48).optional(),
+});
+export type DiagramEdge = z.infer<typeof DiagramEdgeSchema>;
+
+export const DiagramSchema = z.object({
+  title: z.string().min(1).max(100),
+  nodes: z.array(DiagramNodeSchema).min(2).max(20),
+  edges: z.array(DiagramEdgeSchema).max(40),
+});
+export type Diagram = z.infer<typeof DiagramSchema>;
+
+export const DiagramRequestSchema = z.object({
+  prompt: z.string().trim().min(1).max(1000),
+  originX: z.number().finite().optional(),
+  originY: z.number().finite().optional(),
+});
+export type DiagramRequestInput = z.infer<typeof DiagramRequestSchema>;
+
 export const InternalAiCreateItemSchema = z.object({
   id: z.string().uuid().optional(),
   object: CreateObjectSchema,

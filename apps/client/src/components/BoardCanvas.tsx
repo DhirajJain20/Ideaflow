@@ -443,6 +443,36 @@ export function BoardCanvas({
     return ids;
   }, [objectsById, selectedIds]);
 
+  const getViewportCenter = useCallback(() => {
+    const vp = useCanvasStore.getState().viewport;
+    return {
+      x: (size.width / 2 - vp.x) / vp.scale,
+      y: (size.height / 2 - vp.y) / vp.scale,
+    };
+  }, [size.height, size.width]);
+
+  const handleFocusBounds = useCallback(
+    (bounds: { x: number; y: number; w: number; h: number }) => {
+      if (size.width <= 0 || size.height <= 0) return;
+      const rightDrawerOffset = 340;
+      const availW = Math.max(160, size.width - rightDrawerOffset - 96);
+      const availH = Math.max(160, size.height - 160);
+      const nextScale = clampScale(
+        Math.min(1.1, availW / Math.max(1, bounds.w), availH / Math.max(1, bounds.h))
+      );
+      const centerX = bounds.x + bounds.w / 2;
+      const centerY = bounds.y + bounds.h / 2;
+      const usableCenterX = (size.width - rightDrawerOffset) / 2;
+
+      setViewport({
+        scale: nextScale,
+        x: usableCenterX - centerX * nextScale,
+        y: size.height / 2 - centerY * nextScale,
+      });
+    },
+    [setViewport, size.height, size.width]
+  );
+
   const selectedObject = useMemo(() => {
     const firstId = selectedIds.length === 1 ? selectedIds[0] : undefined;
     if (!firstId) return null;
@@ -1475,6 +1505,8 @@ export function BoardCanvas({
         objects={objects}
         selectedIds={selectedIds}
         externalClusterRequest={clusterRequest}
+        getViewportCenter={getViewportCenter}
+        onFocusBounds={handleFocusBounds}
         onClose={() => setAiOpen(false)}
         onNotify={showToast}
       />

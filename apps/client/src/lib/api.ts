@@ -352,6 +352,16 @@ export const api = {
     );
   },
 
+  createDiagramJob(
+    boardId: string,
+    input: { prompt: string; originX?: number; originY?: number }
+  ) {
+    return request<{ jobId: string; status: "queued" }>(
+      `/api/boards/${encodeURIComponent(boardId)}/ai/diagram`,
+      { method: "POST", body: input }
+    );
+  },
+
   getAiJob(boardId: string, jobId: string) {
     return request<AiJobStatusResponse>(
       `/api/boards/${encodeURIComponent(boardId)}/ai/jobs/${encodeURIComponent(jobId)}`

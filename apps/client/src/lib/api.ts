@@ -362,6 +362,27 @@ export const api = {
     );
   },
 
+  createSummaryJob(boardId: string, addToCanvas = true) {
+    return request<{ jobId: string; status: "queued" }>(
+      `/api/boards/${encodeURIComponent(boardId)}/ai/summary`,
+      { method: "POST", body: { addToCanvas } }
+    );
+  },
+
+  undoAiAction(boardId: string, actionId: string) {
+    return request<{ actionId: string; undone: boolean; changed: boolean }>(
+      `/api/boards/${encodeURIComponent(boardId)}/ai/actions/${encodeURIComponent(actionId)}/undo`,
+      { method: "POST" }
+    );
+  },
+
+  redoAiAction(boardId: string, actionId: string) {
+    return request<{ actionId: string; undone: boolean; changed: boolean }>(
+      `/api/boards/${encodeURIComponent(boardId)}/ai/actions/${encodeURIComponent(actionId)}/redo`,
+      { method: "POST" }
+    );
+  },
+
   getAiJob(boardId: string, jobId: string) {
     return request<AiJobStatusResponse>(
       `/api/boards/${encodeURIComponent(boardId)}/ai/jobs/${encodeURIComponent(jobId)}`

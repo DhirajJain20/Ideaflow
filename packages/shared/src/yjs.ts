@@ -169,3 +169,126 @@ export function listAiActions(doc: Y.Doc): AiActionRecord[] {
   });
   return result.sort((a, b) => b.createdAt - a.createdAt);
 }
+
+function buildYMapFromSnapshot(snapshot: Record<string, unknown>): Y.Map<unknown> {
+  const yObj = new Y.Map<unknown>();
+  for (const [key, value] of Object.entries(snapshot)) {
+    if (value === undefined) continue;
+    yObj.set(key, value);
+  }
+  return yObj;
+}
+
+function applySnapshotDiff(
+  yObj: Y.Map<unknown>,
+  target: Record<string, unknown>,
+  opposite: Record<string, unknown>
+): void {
+  for (const [key, value] of Object.entries(target)) {
+    if (key === "id" || key === "createdBy" || value === undefined) continue;
+    yObj.set(key, value);
+  }
+
+  for (const key of Object.keys(opposite)) {
+    if (key === "id" || key === "createdBy") continue;
+    if (!(key in target) || target[key] === undefined) {
+      yObj.delete(key);
+    }
+  }
+}
+
+export interface ToggleAiActionResult {
+  action: AiActionRecord;
+  changed: boolean;
+}
+
+/**
+ * Atomically undo a recorded AI action by inverting its captured patches.
+ * Leaves unrelated concurrent edits untouched on modified objects.
+ */
+export function undoAiActionInDoc(
+  doc: Y.Doc,
+  actionId: string
+): ToggleAiActionResult | null {
+  const actionsMap = getAiActionsMap(doc);
+  const yAction = actionsMap.get(actionId);
+  if (!(yAction instanceof Y.Map)) {
+    return null;
+  }
+
+  const record = yMapToAiActionRecord(yAction);
+  if (record.undone) {
+    return { action: record, changed: false };
+  }
+
+  const objectsMap = getObjectsMap(doc);
+
+  doc.transact(() => {
+    for (const patch of record.patches) {
+      if (patch.before === null) {
+        objectsMap.delete(patch.id);
+      } else if (patch.after === null) {
+        objectsMap.set(patch.id, buildYMapFromSnapshot(patch.before));
+      } else {
+        const existing = objectsMap.get(patch.id);
+        if (existing instanceof Y.Map) {
+          applySnapshotDiff(existing, patch.before, patch.after);
+        } else {
+          objectsMap.set(patch.id, buildYMapFromSnapshot(patch.before));
+        }
+      }
+    }
+
+    yAction.set("undone", true);
+  });
+
+  return {
+    action: { ...record, undone: true },
+    changed: true,
+  };
+}
+
+/**
+ * Atomically redo a previously undone AI action.
+ */
+export function redoAiActionInDoc(
+  doc: Y.Doc,
+  actionId: string
+): ToggleAiActionResult | null {
+  const actionsMap = getAiActionsMap(doc);
+  const yAction = actionsMap.get(actionId);
+  if (!(yAction instanceof Y.Map)) {
+    return null;
+  }
+
+  const record = yMapToAiActionRecord(yAction);
+  if (!record.undone) {
+    return { action: record, changed: false };
+  }
+
+  const objectsMap = getObjectsMap(doc);
+
+  doc.transact(() => {
+    for (const patch of record.patches) {
+      if (patch.after === null) {
+        objectsMap.delete(patch.id);
+      } else if (patch.before === null) {
+        objectsMap.set(patch.id, buildYMapFromSnapshot(patch.after));
+      } else {
+        const existing = objectsMap.get(patch.id);
+        if (existing instanceof Y.Map) {
+          applySnapshotDiff(existing, patch.after, patch.before);
+        } else {
+          objectsMap.set(patch.id, buildYMapFromSnapshot(patch.after));
+        }
+      }
+    }
+
+    yAction.set("undone", false);
+  });
+
+  return {
+    action: { ...record, undone: false },
+    changed: true,
+  };
+}

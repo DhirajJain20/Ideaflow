@@ -18,12 +18,34 @@ export const AiActionPatchSchema = z.object({
 });
 export type AiActionPatch = z.infer<typeof AiActionPatchSchema>;
 
-export const AiSummaryDataSchema = z.object({
-  overview: z.string(),
-  themes: z.array(z.string()),
-  actionItems: z.array(z.string()),
+export const ActionItemPrioritySchema = z.enum(["high", "medium", "low"]);
+export type ActionItemPriority = z.infer<typeof ActionItemPrioritySchema>;
+
+export const BoardSummaryActionItemSchema = z.object({
+  task: z.string().min(1).max(300),
+  owner: z.string().max(100).optional(),
+  priority: ActionItemPrioritySchema,
 });
-export type AiSummaryData = z.infer<typeof AiSummaryDataSchema>;
+export type BoardSummaryActionItem = z.infer<
+  typeof BoardSummaryActionItemSchema
+>;
+
+export const BoardSummarySchema = z.object({
+  title: z.string().min(1).max(120),
+  overview: z.string().min(1).max(1200),
+  keyThemes: z.array(z.string().min(1).max(80)).max(12),
+  actionItems: z.array(BoardSummaryActionItemSchema).max(20),
+  openQuestions: z.array(z.string().min(1).max(300)).max(15),
+});
+export type BoardSummary = z.infer<typeof BoardSummarySchema>;
+
+export const AiSummaryDataSchema = BoardSummarySchema;
+export type AiSummaryData = BoardSummary;
+
+export const SummaryRequestSchema = z.object({
+  addToCanvas: z.boolean().optional().default(true),
+});
+export type SummaryRequestInput = z.infer<typeof SummaryRequestSchema>;
 
 export const AiActionRecordSchema = z.object({
   actionId: z.string().uuid(),

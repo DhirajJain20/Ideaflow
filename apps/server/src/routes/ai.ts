@@ -6,13 +6,17 @@ import {
   CreateAiJobSchema,
   DiagramRequestSchema,
   InternalAiApplySchema,
+  SummaryRequestSchema,
   createBoardObjectInDoc,
   getObjectsMap,
   listBoardObjects,
   patchBoardObjectInDoc,
+  redoAiActionInDoc,
+  undoAiActionInDoc,
   upsertAiActionInDoc,
   yMapToBoardObject,
   type AiActionPatch,
+  type ToggleAiActionResult,
 } from "@mirro/shared";
 import { aiQueue } from "../ai/queue.js";
 import { env } from "../env.js";
@@ -128,6 +132,109 @@ boardAiRouter.post(
     res.status(202).json({
       jobId: String(job.id),
       status: "queued",
+    });
+  })
+);
+
+boardAiRouter.post(
+  "/:boardId/ai/summary",
+  requireBoardRole(["owner", "editor"]),
+  asyncHandler(async (req, res) => {
+    const boardId = req.params.boardId;
+    if (!boardId || !req.user) {
+      res.status(401).json({ error: "Unauthorized" });
+      return;
+    }
+
+    const data = parseBody(SummaryRequestSchema, req.body ?? {}, res);
+    if (!data) return;
+
+    const job = await aiQueue.add("summary", {
+      boardId,
+      userId: req.user.id,
+      type: "summary",
+      payload: {
+        addToCanvas: data.addToCanvas,
+      },
+    });
+
+    res.status(202).json({
+      jobId: String(job.id),
+      status: "queued",
+    });
+  })
+);
+
+boardAiRouter.post(
+  "/:boardId/ai/actions/:actionId/undo",
+  requireBoardRole(["owner", "editor"]),
+  asyncHandler(async (req, res) => {
+    const boardId = req.params.boardId;
+    const actionId = req.params.actionId;
+    if (!boardId || !actionId || !req.user) {
+      res.status(404).json({ error: "Action not found" });
+      return;
+    }
+
+    let result: ToggleAiActionResult | null = null;
+    await withBoardConnection(
+      boardId,
+      { user: req.user, role: req.boardRole },
+      async (connection) => {
+        await connection.transact((doc) => {
+          result = undoAiActionInDoc(doc, actionId);
+        });
+      }
+    );
+
+    if (!result) {
+      res.status(404).json({ error: "AI action not found" });
+      return;
+    }
+
+    const resolved = result as ToggleAiActionResult;
+    res.status(200).json({
+      actionId,
+      undone: true,
+      changed: resolved.changed,
+      action: resolved.action,
+    });
+  })
+);
+
+boardAiRouter.post(
+  "/:boardId/ai/actions/:actionId/redo",
+  requireBoardRole(["owner", "editor"]),
+  asyncHandler(async (req, res) => {
+    const boardId = req.params.boardId;
+    const actionId = req.params.actionId;
+    if (!boardId || !actionId || !req.user) {
+      res.status(404).json({ error: "Action not found" });
+      return;
+    }
+
+    let result: ToggleAiActionResult | null = null;
+    await withBoardConnection(
+      boardId,
+      { user: req.user, role: req.boardRole },
+      async (connection) => {
+        await connection.transact((doc) => {
+          result = redoAiActionInDoc(doc, actionId);
+        });
+      }
+    );
+
+    if (!result) {
+      res.status(404).json({ error: "AI action not found" });
+      return;
+    }
+
+    const resolved = result as ToggleAiActionResult;
+    res.status(200).json({
+      actionId,
+      undone: false,
+      changed: resolved.changed,
+      action: resolved.action,
     });
   })
 );

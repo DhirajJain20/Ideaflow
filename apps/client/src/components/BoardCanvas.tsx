@@ -23,6 +23,7 @@ import {
   type CreateObjectInput,
   type Role,
 } from "@mirro/shared";
+import { useAiActions } from "../hooks/useAiActions";
 import { useBoardSync } from "../hooks/useBoardSync";
 import { usePresence } from "../hooks/usePresence";
 import { useUndoManager } from "../hooks/useUndoManager";
@@ -46,7 +47,11 @@ import {
   filterVisibleObjects,
   getVisibleWorldBounds,
 } from "../utils/viewport";
-import { AiPanel, type ExternalClusterRequest } from "./AiPanel";
+import {
+  AiPanel,
+  type AiTab,
+  type ExternalClusterRequest,
+} from "./AiPanel";
 import { CanvasToolbar } from "./CanvasToolbar";
 import { CommentBadgesOverlay } from "./CommentBadgesOverlay";
 import { CommentsDrawer, type CommentsTab } from "./CommentsDrawer";
@@ -230,6 +235,19 @@ export function BoardCanvas({
   const [historyOpen, setHistoryOpen] = useState(false);
   const [commentsOpen, setCommentsOpen] = useState(false);
   const [aiOpen, setAiOpen] = useState(false);
+  const [aiTabRequest, setAiTabRequest] = useState<{
+    id: number;
+    tab: AiTab;
+  } | null>(null);
+  const aiTabSeqRef = useRef(0);
+  const [aiBannerAction, setAiBannerAction] = useState<{
+    actionId: string;
+    label: string;
+    type: string;
+  } | null>(null);
+  const seenAiActionIdsRef = useRef<Set<string>>(new Set());
+  const aiHydratedBoardRef = useRef<string | null>(null);
+  const aiBannerTimerRef = useRef<number | null>(null);
   const [clusterRequest, setClusterRequest] =
     useState<ExternalClusterRequest | null>(null);
   const clusterReqSeqRef = useRef(0);
@@ -356,6 +374,53 @@ export function BoardCanvas({
 
   const { doc, provider, objectsMap, objects, syncStatus, loadTimeMs, authError } =
     useBoardSync(boardId, token);
+  const {
+    actions: aiActions,
+    latestSummary,
+    undoAiAction,
+    redoAiAction,
+  } = useAiActions(doc);
+
+  // Show a sleek floating bottom-center toast when a new non-undone AI action lands
+  useEffect(() => {
+    if (syncStatus !== "synced") return;
+
+    if (aiHydratedBoardRef.current !== boardId) {
+      aiHydratedBoardRef.current = boardId;
+      seenAiActionIdsRef.current = new Set(aiActions.map((a) => a.actionId));
+      return;
+    }
+
+    const newest = aiActions.find(
+      (a) => !seenAiActionIdsRef.current.has(a.actionId) && !a.undone
+    );
+    for (const a of aiActions) {
+      seenAiActionIdsRef.current.add(a.actionId);
+    }
+
+    if (newest) {
+      setAiBannerAction({
+        actionId: newest.actionId,
+        label: newest.label,
+        type: newest.type,
+      });
+      if (aiBannerTimerRef.current !== null) {
+        window.clearTimeout(aiBannerTimerRef.current);
+      }
+      aiBannerTimerRef.current = window.setTimeout(() => {
+        aiBannerTimerRef.current = null;
+        setAiBannerAction(null);
+      }, 12_000);
+    }
+  }, [aiActions, boardId, syncStatus]);
+
+  useEffect(() => {
+    return () => {
+      if (aiBannerTimerRef.current !== null) {
+        window.clearTimeout(aiBannerTimerRef.current);
+      }
+    };
+  }, []);
   const { undo, redo, stopCapturing, canUndo, canRedo } =
     useUndoManager(objectsMap);
   const localPresenceUser = useMemo(
@@ -1502,11 +1567,16 @@ export function BoardCanvas({
         boardId={boardId}
         role={role}
         open={aiOpen}
+        requestedTab={aiTabRequest}
         objects={objects}
         selectedIds={selectedIds}
+        aiActions={aiActions}
+        latestSummary={latestSummary}
         externalClusterRequest={clusterRequest}
         getViewportCenter={getViewportCenter}
         onFocusBounds={handleFocusBounds}
+        onUndoAiAction={undoAiAction}
+        onRedoAiAction={redoAiAction}
         onClose={() => setAiOpen(false)}
         onNotify={showToast}
       />
@@ -1701,6 +1771,51 @@ export function BoardCanvas({
 
       {/* Live remote peer cursors projected from world coordinates */}
       <LiveCursorsOverlay peers={peers} viewport={viewport} />
+
+      {/* Floating bottom-center AI action toast */}
+      {aiBannerAction && (
+        <div className="pointer-events-none fixed inset-x-0 bottom-24 z-40 flex justify-center px-3">
+          <div className="pointer-events-auto flex items-center gap-2.5 rounded-full border border-indigo-200 bg-white/95 px-4 py-2 text-xs text-slate-800 shadow-lg backdrop-blur">
+            <Sparkles className="h-3.5 w-3.5 shrink-0 text-indigo-600" />
+            <span className="max-w-[320px] truncate font-medium">
+              AI finished: {aiBannerAction.label}
+            </span>
+            <button
+              type="button"
+              disabled={readOnly}
+              onClick={() => {
+                undoAiAction(aiBannerAction.actionId);
+                setAiBannerAction(null);
+              }}
+              className="rounded-full border border-slate-200 bg-slate-50 px-2.5 py-0.5 text-[11px] font-semibold text-slate-700 transition hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              Undo AI
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setHistoryOpen(false);
+                setCommentsOpen(false);
+                aiTabSeqRef.current += 1;
+                const tab: AiTab =
+                  aiBannerAction.type === "cluster"
+                    ? "cluster"
+                    : aiBannerAction.type === "diagram"
+                      ? "diagram"
+                      : aiBannerAction.type === "summary"
+                        ? "summary"
+                        : "actions";
+                setAiTabRequest({ id: aiTabSeqRef.current, tab });
+                setAiOpen(true);
+                setAiBannerAction(null);
+              }}
+              className="rounded-full bg-indigo-600 px-2.5 py-0.5 text-[11px] font-semibold text-white transition hover:bg-indigo-700"
+            >
+              View
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Unobtrusive bottom-right performance pill */}
       <button

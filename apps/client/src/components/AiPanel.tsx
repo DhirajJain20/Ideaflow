@@ -1,18 +1,28 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  Check,
   CheckCircle2,
+  Copy,
   GitBranch,
   History,
   Layers,
   Lock,
+  Redo2,
   Sparkles,
+  Undo2,
   X,
   XCircle,
 } from "lucide-react";
-import type { BoardObject, Role } from "@mirro/shared";
+import type {
+  ActionItemPriority,
+  AiActionRecord,
+  BoardObject,
+  BoardSummary,
+  Role,
+} from "@mirro/shared";
 import { ApiError, api, type AiJobStatusResponse } from "../lib/api";
 
-type AiTab = "cluster" | "diagram" | "summary" | "actions";
+export type AiTab = "cluster" | "diagram" | "summary" | "actions";
 
 interface ClusterSummaryTheme {
   frameId: string;
@@ -47,6 +57,14 @@ interface DiagramJobResult {
   bounds: DiagramBounds;
 }
 
+interface SummaryJobResult {
+  actionId: string;
+  provider?: string;
+  model?: string;
+  summary: BoardSummary;
+  canvasObjectCount: number;
+}
+
 export interface ExternalClusterRequest {
   id: number;
   objectIds: string[];
@@ -56,13 +74,69 @@ interface AiPanelProps {
   boardId: string;
   role: Role;
   open: boolean;
+  requestedTab?: { id: number; tab: AiTab } | null;
   objects: readonly BoardObject[];
   selectedIds: readonly string[];
+  aiActions: readonly AiActionRecord[];
+  latestSummary: BoardSummary | null;
   externalClusterRequest?: ExternalClusterRequest | null;
   getViewportCenter?: () => { x: number; y: number };
   onFocusBounds?: (bounds: DiagramBounds) => void;
+  onUndoAiAction?: (actionId: string) => boolean;
+  onRedoAiAction?: (actionId: string) => boolean;
   onClose: () => void;
   onNotify?: (message: string) => void;
+}
+
+const PRIORITY_BADGE_STYLES: Record<ActionItemPriority, string> = {
+  high: "bg-rose-100 text-rose-700 border-rose-200",
+  medium: "bg-amber-100 text-amber-800 border-amber-200",
+  low: "bg-emerald-100 text-emerald-700 border-emerald-200",
+};
+
+function formatSummaryMarkdown(summary: BoardSummary): string {
+  const lines: string[] = [
+    `# ${summary.title}`,
+    "",
+    summary.overview,
+    "",
+  ];
+  if (summary.keyThemes.length > 0) {
+    lines.push("## Key Themes");
+    for (const theme of summary.keyThemes) {
+      lines.push(`- ${theme}`);
+    }
+    lines.push("");
+  }
+  if (summary.actionItems.length > 0) {
+    lines.push("## Action Items");
+    for (const item of summary.actionItems) {
+      const owner = item.owner ? ` (@${item.owner})` : "";
+      lines.push(`- [ ] **[${item.priority.toUpperCase()}]** ${item.task}${owner}`);
+    }
+    lines.push("");
+  }
+  if (summary.openQuestions.length > 0) {
+    lines.push("## Open Questions");
+    for (const q of summary.openQuestions) {
+      lines.push(`- ${q}`);
+    }
+  }
+  return lines.join("\n").trim();
+}
+
+function formatTime(ms: number): string {
+  return new Date(ms).toLocaleTimeString([], {
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  });
+}
+
+function isSummaryResult(value: unknown): value is SummaryJobResult {
+  if (!value || typeof value !== "object") return false;
+  const candidate = value as Partial<SummaryJobResult>;
+  return !!candidate.summary && typeof candidate.summary.title === "string";
 }
 
 const POLL_INTERVAL_MS = 600;
@@ -102,25 +176,44 @@ export function AiPanel({
   boardId,
   role,
   open,
+  requestedTab,
   objects,
   selectedIds,
+  aiActions,
+  latestSummary,
   externalClusterRequest,
   getViewportCenter,
   onFocusBounds,
+  onUndoAiAction,
+  onRedoAiAction,
   onClose,
   onNotify,
 }: AiPanelProps) {
   const [activeTab, setActiveTab] = useState<AiTab>("cluster");
   const [diagramPrompt, setDiagramPrompt] = useState("");
+  const [addSummaryToCanvas, setAddSummaryToCanvas] = useState(true);
+  const [copiedMd, setCopiedMd] = useState(false);
   const [jobState, setJobState] = useState<AiJobStatusResponse | null>(null);
   const [activeJobKind, setActiveJobKind] = useState<
-    "ping" | "cluster" | "diagram" | null
+    "ping" | "cluster" | "diagram" | "summary" | null
   >(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const pollTimerRef = useRef<number | null>(null);
   const isMountedRef = useRef(true);
   const handledExternalReqRef = useRef<number | null>(null);
+  const handledTabReqRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (
+      !requestedTab ||
+      handledTabReqRef.current === requestedTab.id
+    ) {
+      return;
+    }
+    handledTabReqRef.current = requestedTab.id;
+    setActiveTab(requestedTab.tab);
+  }, [requestedTab]);
 
   const canRunAi = role === "owner" || role === "editor";
 
@@ -157,7 +250,7 @@ export function AiPanel({
   }, [boardId, stopPolling]);
 
   const pollJob = useCallback(
-    async (jobId: string, kind: "ping" | "cluster" | "diagram") => {
+    async (jobId: string, kind: "ping" | "cluster" | "diagram" | "summary") => {
       try {
         const res = await api.getAiJob(boardId, jobId);
         if (!isMountedRef.current) return;
@@ -176,6 +269,8 @@ export function AiPanel({
             onNotify?.(
               `Generated "${res.result.title}" (${res.result.nodeCount} nodes, ${res.result.edgeCount} edges)`
             );
+          } else if (kind === "summary" && isSummaryResult(res.result)) {
+            onNotify?.(`Summary ready: ${res.result.summary.title}`);
           }
           return;
         }
@@ -285,6 +380,49 @@ export function AiPanel({
     }
   };
 
+  const handleSummarizeBoard = async () => {
+    if (!canRunAi || submitting) return;
+    stopPolling();
+    setActiveTab("summary");
+    setActiveJobKind("summary");
+    setSubmitting(true);
+    setError(null);
+    setJobState(null);
+
+    try {
+      const created = await api.createSummaryJob(boardId, addSummaryToCanvas);
+      if (!isMountedRef.current) return;
+      setJobState({
+        jobId: created.jobId,
+        status: "queued",
+        progress: 0,
+        step: "Queued",
+        result: null,
+        error: null,
+      });
+      pollTimerRef.current = window.setTimeout(() => {
+        void pollJob(created.jobId, "summary");
+      }, 150);
+    } catch (err) {
+      if (!isMountedRef.current) return;
+      setError(
+        err instanceof ApiError ? err.message : "Failed to summarize board."
+      );
+    } finally {
+      if (isMountedRef.current) setSubmitting(false);
+    }
+  };
+
+  const handleCopySummary = async (summary: BoardSummary) => {
+    try {
+      await navigator.clipboard.writeText(formatSummaryMarkdown(summary));
+      setCopiedMd(true);
+      window.setTimeout(() => setCopiedMd(false), 1800);
+    } catch {
+      setError("Failed to copy Markdown to clipboard.");
+    }
+  };
+
   const handleTestPing = async () => {
     if (!canRunAi || submitting) return;
     stopPolling();
@@ -337,6 +475,13 @@ export function AiPanel({
     isDiagramResult(jobState.result)
       ? jobState.result
       : null;
+
+  const displayedSummary: BoardSummary | null =
+    (activeJobKind === "summary" &&
+    jobState?.status === "completed" &&
+    isSummaryResult(jobState.result)
+      ? jobState.result.summary
+      : null) ?? latestSummary;
 
   return (
     <aside className="pointer-events-auto fixed bottom-3 right-3 top-16 z-30 flex w-80 max-w-[calc(100vw-24px)] flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white/95 shadow-xl backdrop-blur">
@@ -632,26 +777,236 @@ export function AiPanel({
         )}
 
         {activeTab === "summary" && (
-          <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50/60 p-3">
-            <h3 className="text-xs font-semibold text-slate-900">
-              Board Summary
-            </h3>
-            <p className="text-xs leading-relaxed text-slate-600">
-              Extract overview, key themes, and action items from board notes.
-              Coming in Milestone 4.4.
-            </p>
+          <div className="space-y-3">
+            <div className="space-y-2.5 rounded-xl border border-slate-200 bg-slate-50/60 p-3">
+              <h3 className="text-xs font-semibold text-slate-900">
+                Board Summary
+              </h3>
+              <p className="text-xs leading-relaxed text-slate-600">
+                Synthesize an overview, key themes, prioritized action items,
+                and open questions from the live board.
+              </p>
+
+              <label className="flex cursor-pointer items-center gap-2 text-xs text-slate-700">
+                <input
+                  type="checkbox"
+                  checked={addSummaryToCanvas}
+                  disabled={!canRunAi || submitting || isRunning}
+                  onChange={(e) => setAddSummaryToCanvas(e.target.checked)}
+                  className="h-3.5 w-3.5 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                />
+                <span>Also place summary cards on canvas</span>
+              </label>
+
+              <button
+                type="button"
+                disabled={!canRunAi || submitting || isRunning}
+                onClick={() => void handleSummarizeBoard()}
+                className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-2 text-xs font-medium text-white shadow-sm transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                {submitting && activeJobKind === "summary"
+                  ? "Queueing..."
+                  : isRunning && activeJobKind === "summary"
+                    ? "Summarizing..."
+                    : "Summarize Board"}
+              </button>
+            </div>
+
+            {activeJobKind === "summary" &&
+              jobState &&
+              jobState.status !== "completed" && (
+                <div className="space-y-2 rounded-xl border border-slate-200 bg-white p-3">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="font-medium text-slate-700">
+                      {jobState.step}
+                    </span>
+                    <span className="tabular-nums font-semibold text-indigo-700">
+                      {Math.round(jobState.progress)}%
+                    </span>
+                  </div>
+                  <div className="h-2 w-full overflow-hidden rounded-full bg-slate-100">
+                    <div
+                      className={`h-full rounded-full transition-all duration-300 ${
+                        jobState.status === "failed"
+                          ? "bg-rose-500"
+                          : "bg-indigo-600"
+                      }`}
+                      style={{
+                        width: `${Math.max(4, Math.min(100, jobState.progress))}%`,
+                      }}
+                    />
+                  </div>
+                  {jobState.status === "failed" && (
+                    <div className="flex items-start gap-1.5 text-[11px] text-rose-700">
+                      <XCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                      <span className="break-words">
+                        {jobState.error ?? "Summary failed"}
+                      </span>
+                    </div>
+                  )}
+                </div>
+              )}
+
+            {displayedSummary && (
+              <div className="space-y-3 rounded-xl border border-slate-200 bg-white p-3">
+                <div className="flex items-start justify-between gap-2">
+                  <h4 className="text-xs font-semibold text-slate-900">
+                    {displayedSummary.title}
+                  </h4>
+                  <button
+                    type="button"
+                    title="Copy as Markdown"
+                    onClick={() => void handleCopySummary(displayedSummary)}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-[10px] font-medium text-slate-600 transition hover:bg-slate-100 hover:text-slate-900"
+                  >
+                    {copiedMd ? (
+                      <>
+                        <Check className="h-3 w-3 text-emerald-600" />
+                        Copied
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="h-3 w-3" />
+                        Copy MD
+                      </>
+                    )}
+                  </button>
+                </div>
+
+                <p className="text-xs leading-relaxed text-slate-600">
+                  {displayedSummary.overview}
+                </p>
+
+                {displayedSummary.keyThemes.length > 0 && (
+                  <div className="space-y-1.5">
+                    <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+                      Key Themes
+                    </span>
+                    <div className="flex flex-wrap gap-1">
+                      {displayedSummary.keyThemes.map((theme, idx) => (
+                        <span
+                          key={`${theme}-${idx}`}
+                          className="rounded-full border border-indigo-100 bg-indigo-50 px-2 py-0.5 text-[10px] font-medium text-indigo-700"
+                        >
+                          {theme}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {displayedSummary.actionItems.length > 0 && (
+                  <div className="space-y-1.5">
+                    <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+                      Action Items
+                    </span>
+                    <ul className="space-y-1.5">
+                      {displayedSummary.actionItems.map((item, idx) => (
+                        <li
+                          key={idx}
+                          className="space-y-1 rounded-lg border border-slate-100 bg-slate-50 p-2 text-[11px]"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span
+                              className={`rounded border px-1.5 py-0.5 text-[9px] font-semibold uppercase ${PRIORITY_BADGE_STYLES[item.priority]}`}
+                            >
+                              {item.priority}
+                            </span>
+                            {item.owner && (
+                              <span className="truncate text-[10px] font-medium text-slate-500">
+                                @{item.owner}
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-slate-800">{item.task}</p>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                {displayedSummary.openQuestions.length > 0 && (
+                  <div className="space-y-1">
+                    <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+                      Open Questions
+                    </span>
+                    <ul className="list-disc space-y-1 pl-4 text-[11px] text-slate-600">
+                      {displayedSummary.openQuestions.map((q, idx) => (
+                        <li key={idx}>{q}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         )}
 
         {activeTab === "actions" && (
-          <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50/60 p-3">
-            <h3 className="text-xs font-semibold text-slate-900">
-              AI Action History
-            </h3>
-            <p className="text-xs leading-relaxed text-slate-600">
-              Inspect and undo AI-applied board changes atomically.
-              Coming in Milestones 4.2–4.4.
-            </p>
+          <div className="space-y-2.5">
+            {aiActions.length === 0 ? (
+              <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-4 text-center text-xs text-slate-500">
+                No AI actions recorded on this board yet.
+              </div>
+            ) : (
+              aiActions.map((action) => (
+                <div
+                  key={action.actionId}
+                  className={`space-y-2 rounded-xl border p-3 transition ${
+                    action.undone
+                      ? "border-slate-200 bg-slate-50 opacity-75"
+                      : "border-slate-200 bg-white shadow-sm"
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="truncate text-xs font-semibold text-slate-900">
+                        {action.label}
+                      </p>
+                      <p className="mt-0.5 text-[10px] text-slate-500">
+                        {action.type.toUpperCase()} · {action.patches.length}{" "}
+                        object{action.patches.length === 1 ? "" : "s"} ·{" "}
+                        {formatTime(action.createdAt)}
+                      </p>
+                    </div>
+                    <span
+                      className={`shrink-0 rounded-full border px-1.5 py-0.5 text-[9px] font-semibold uppercase ${
+                        action.undone
+                          ? "border-slate-200 bg-slate-100 text-slate-500"
+                          : "border-emerald-200 bg-emerald-50 text-emerald-700"
+                      }`}
+                    >
+                      {action.undone ? "Undone" : "Applied"}
+                    </span>
+                  </div>
+
+                  <div className="flex items-center justify-end gap-1.5">
+                    {action.undone ? (
+                      <button
+                        type="button"
+                        disabled={!canRunAi}
+                        onClick={() => onRedoAiAction?.(action.actionId)}
+                        className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-[11px] font-medium text-indigo-700 transition hover:bg-indigo-100 disabled:cursor-not-allowed disabled:opacity-40"
+                      >
+                        <Redo2 className="h-3 w-3" />
+                        Redo AI
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={!canRunAi}
+                        onClick={() => onUndoAiAction?.(action.actionId)}
+                        className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
+                      >
+                        <Undo2 className="h-3 w-3" />
+                        Undo AI
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ))
+            )}
           </div>
         )}
 

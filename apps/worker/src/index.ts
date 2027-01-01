@@ -4,6 +4,7 @@ import { Redis } from "ioredis";
 import type { AiJobData, AiJobProgress } from "@mirro/shared";
 import { handleClusterJob } from "./handlers/cluster.js";
 import { handleDiagramJob } from "./handlers/diagram.js";
+import { handleSummaryJob } from "./handlers/summary.js";
 
 const AI_QUEUE_NAME = "mirro-ai";
 
@@ -60,7 +61,7 @@ async function processJob(job: Job<AiJobData>): Promise<unknown> {
       return handleDiagramJob(job);
 
     case "summary":
-      throw new Error(`AI job type "${type}" is not implemented yet.`);
+      return handleSummaryJob(job);
 
     default:
       throw new Error(`Unsupported AI job type: ${String(type)}`);
